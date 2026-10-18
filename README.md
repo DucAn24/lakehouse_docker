@@ -15,7 +15,7 @@
 
 An enterprise-grade, local **Medallion Lakehouse platform** (Bronze → Silver → Gold) engineered for high-throughput **Change Data Capture (CDC)**, transactional table management, automated data governance, and full-stack analytics.
 
-This repository provides an autonomous, developer-friendly **Docker Compose** implementation—completely eliminating Kubernetes control-plane overhead while preserving a cloud-native architecture, production-grade quality gates, a single open **Apache Iceberg** catalog (**Apache Polaris**) shared by every engine, and end-to-end pipeline observability.
+This repository provides an autonomous, developer-friendly **Docker Compose** implementation with a cloud-native architecture, production-grade quality gates, a single open **Apache Iceberg** catalog (**Apache Polaris**) shared by every engine, and end-to-end pipeline observability.
 
 ---
 

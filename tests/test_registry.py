@@ -57,6 +57,19 @@ def test_select_tables():
         select_tables("gold", "nope")
 
 
+def test_maintain_resolve_tables():
+    from jobs.ops.maintain_tables import _resolve_tables
+
+    assert _resolve_tables("silver", "olist_orders") == ["lakehouse.silver.olist_orders"]
+    assert _resolve_tables(None, "olist_orders") == [
+        "lakehouse.bronze.olist_orders",
+        "lakehouse.silver.olist_orders",
+    ]
+    assert len(_resolve_tables(None, None)) == sum(len(t) for t in TABLES.values()) + len(MONITORING_TABLES)
+    with pytest.raises(KeyError):
+        _resolve_tables(None, "does_not_exist")
+
+
 def test_every_silver_table_has_one_job_with_entrypoint():
     for table in TABLES["silver"]:
         tree = ast.parse(job_file("silver", table).read_text(encoding="utf-8"))

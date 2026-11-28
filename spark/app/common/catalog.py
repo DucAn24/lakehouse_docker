@@ -18,7 +18,10 @@ from common.config import TRINO_URL, TRINO_USER
 logger = logging.getLogger(__name__)
 
 # Iceberg spec v2: readable and writable by every engine in the stack (Trino, PyIceberg, DuckDB)
-TABLE_PROPERTIES = {"format-version": "2"}
+TABLE_PROPERTIES = {
+    "format-version": "2",
+    "write.parquet.compression-codec": "zstd",
+}
 
 
 def trino_execute(sql: str, url: str = TRINO_URL) -> list[list]:

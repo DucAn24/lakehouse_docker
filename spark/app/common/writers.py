@@ -12,7 +12,7 @@ from functools import reduce
 
 from pyspark import StorageLevel
 from pyspark.sql import Column, DataFrame, SparkSession
-from pyspark.sql.functions import col, xxhash64
+from pyspark.sql.functions import col, lit, sum as spark_sum, when, xxhash64
 
 from common.catalog import create_or_replace
 from common.metrics import record_metric
@@ -95,16 +95,33 @@ def upsert_with_metrics(
 def _merge(spark: SparkSession, df: DataFrame, table: str, table_name: str, keys: list[str]) -> dict[str, int]:
     tracked = [c for c in df.columns if c not in AUDIT_COLUMNS]
 
-    # Iceberg's MERGE reports no inserted/updated/deleted split, so count against the current
-    # snapshot first (each silver table has a single writer, so nothing changes in between).
-    source, target = df.alias("s"), spark.table(table).alias("t")
+    # Iceberg's MERGE reports no inserted/updated/deleted split, so compute all three in a single
+    # full-outer join against the current snapshot (each silver table has a single writer).
+    source = df.withColumn("_in_src", lit(1)).alias("s")
+    target = spark.table(table).withColumn("_in_tgt", lit(1)).alias("t")
     on: Column = reduce(lambda a, b: a & b, [col(f"s.`{k}`").eqNullSafe(col(f"t.`{k}`")) for k in keys])
     changed = xxhash64(*[col(f"t.`{c}`") for c in tracked]) != xxhash64(*[col(f"s.`{c}`") for c in tracked])
+    in_src = col("s._in_src").isNotNull()
+    in_tgt = col("t._in_tgt").isNotNull()
+
+    agg_row = (
+        source.join(target, on, "full_outer")
+        .agg(
+            spark_sum(when(in_src & ~in_tgt, 1).otherwise(0)).alias("inserted"),
+            spark_sum(when(in_src & in_tgt & changed, 1).otherwise(0)).alias("updated"),
+            spark_sum(when(~in_src & in_tgt, 1).otherwise(0)).alias("deleted"),
+        )
+        .first()
+    )
     counts = {
-        "inserted": source.join(target, on, "left_anti").count(),
-        "updated": source.join(target, on, "inner").filter(changed).count(),
-        "deleted": target.join(source, on, "left_anti").count(),
+        "inserted": int(agg_row["inserted"] or 0),
+        "updated": int(agg_row["updated"] or 0),
+        "deleted": int(agg_row["deleted"] or 0),
     }
+
+    # Skip MERGE INTO when nothing changed to avoid an empty Iceberg snapshot and full table scan.
+    if not any(counts.values()):
+        return counts
 
     view = f"_upsert_source_{table_name}"
     df.createOrReplaceTempView(view)

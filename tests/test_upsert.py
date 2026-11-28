@@ -45,6 +45,7 @@ def test_rerun_with_same_data_changes_nothing(spark, tmp_table):
     assert {k: v.processed_at for k, v in before.items()} == {k: v.processed_at for k, v in after.items()}
     metric = _metric(spark, "same_data")
     assert (metric.write_mode, metric.rows_inserted, metric.rows_updated, metric.rows_deleted) == ("merge", 0, 0, 0)
+    assert len(snapshot_ids(spark, tmp_table)) == 1
 
 
 def test_merge_inserts_updates_and_deletes(spark, tmp_table):

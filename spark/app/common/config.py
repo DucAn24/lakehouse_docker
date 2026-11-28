@@ -80,7 +80,14 @@ def create_spark_session(app_name: str) -> SparkSession:
         .config("spark.sql.parquet.int96RebaseModeInWrite", "CORRECTED")
         # Spark 4 turns ANSI on by default; keep Spark 3 semantics (bad casts -> NULL, not errors)
         .config("spark.sql.ansi.enabled", "false")
-        .config("spark.sql.shuffle.partitions", "10") # Set shuffle partitions to 10 for local cluster (prevents OOM and 200 small files)
+        .config("spark.sql.shuffle.partitions", "10")  # Set shuffle partitions to 10 for local cluster (prevents OOM and 200 small files)
+        # Runtime & Iceberg query optimizations
+        .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
+        .config("spark.sql.adaptive.enabled", "true")
+        .config("spark.sql.adaptive.coalescePartitions.enabled", "true")
+        .config("spark.sql.adaptive.skewJoin.enabled", "true")
+        .config("spark.sql.adaptive.advisoryPartitionSizeInBytes", "64m")
+        .config("spark.sql.iceberg.planning.preserve-data-grouping", "true")
     )
     for key, value in iceberg_catalog_conf().items():
         builder = builder.config(key, value)

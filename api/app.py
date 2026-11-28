@@ -1,9 +1,11 @@
 import logging
+import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import time
-from fastapi import FastAPI, Query, HTTPException, Request
+from fastapi import FastAPI, Query, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 from core import execute_sql_with_filters, get_sql_schema, execute_raw_query
@@ -13,18 +15,43 @@ from config import get_available_sql_files, validate_sql_file_exists
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# API key authentication (optional: set API_KEY env to enable)
+# ---------------------------------------------------------------------------
+
+API_KEY = os.getenv("API_KEY", "")
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+async def verify_api_key(api_key: str = Depends(_api_key_header)):
+    """Validate the API key when API_KEY is set; skip when it is empty (dev mode)."""
+    if API_KEY and api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+# ---------------------------------------------------------------------------
+# App & CORS
+# ---------------------------------------------------------------------------
+
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv("API_CORS_ORIGINS", "http://localhost:3002,http://localhost:5173").split(",")
+    if o.strip()
+]
+
 app = FastAPI(
     title="Trino SQL API",
     description="API for SQL queries on Trino with MiMo AI Chatbot",
-    version="2.0.0"
+    version="2.0.0",
+    dependencies=[Depends(verify_api_key)],
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
 
 class ChatRequest(BaseModel):

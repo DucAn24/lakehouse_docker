@@ -4,6 +4,7 @@ import CatalogPage from './pages/CatalogPage'
 import TablePage from './pages/TablePage'
 import LineagePage from './pages/LineagePage'
 import ChatPage from './pages/ChatPage'
+import SqlEditorPage from './pages/SqlEditorPage'
 import './App.css'
 
 export default function App() {
@@ -17,6 +18,7 @@ export default function App() {
           <Route path="/catalog/:layer/:table" element={<TablePage />} />
           <Route path="/lineage" element={<LineagePage />} />
           <Route path="/chat" element={<ChatPage />} />
+          <Route path="/sql" element={<SqlEditorPage />} />
         </Routes>
       </main>
     </div>

@@ -4,6 +4,8 @@ import { catalogAPI } from '../api'
 import ColumnTable from '../components/ColumnTable'
 import SampleData from '../components/SampleData'
 import Snapshots from '../components/Snapshots'
+import TableHistory from '../components/TableHistory'
+import TableProperties from '../components/TableProperties'
 import DQBadge from '../components/DQBadge'
 
 export default function TablePage() {
@@ -65,17 +67,27 @@ export default function TablePage() {
           </div>
 
           {/* Sample data */}
-          {(layer === 'gold' || layer === 'silver') && (
-            <div className="detail-card glass-card" style={{ marginTop: 16 }}>
-              <h3>Sample Data</h3>
-              <SampleData layer={layer} table={table} />
-            </div>
-          )}
+          <div className="detail-card glass-card" style={{ marginTop: 16 }}>
+            <h3>Sample Data</h3>
+            <SampleData layer={layer} table={table} />
+          </div>
 
           {/* Iceberg snapshots (PyIceberg via the catalog API) */}
           <div className="detail-card glass-card" style={{ marginTop: 16 }}>
             <h3>Snapshots</h3>
             <Snapshots layer={layer} table={table} />
+          </div>
+
+          {/* Iceberg snapshot history (time-travel targets) */}
+          <div className="detail-card glass-card" style={{ marginTop: 16 }}>
+            <h3>Snapshot History</h3>
+            <TableHistory layer={layer} table={table} />
+          </div>
+
+          {/* Iceberg table properties & format metadata */}
+          <div className="detail-card glass-card" style={{ marginTop: 16 }}>
+            <h3>Iceberg Properties</h3>
+            <TableProperties layer={layer} table={table} />
           </div>
         </div>
 
@@ -154,6 +166,18 @@ export default function TablePage() {
             onClick={() => navigate(`/lineage?focus=${table}`)}
           >
             View Lineage →
+          </button>
+
+          <button
+            className="btn"
+            style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
+            onClick={() => {
+              catalogAPI.invalidateCache()
+                .then(() => window.location.reload())
+                .catch(err => console.error('Cache invalidation failed:', err))
+            }}
+          >
+            ↻ Refresh Metadata
           </button>
         </div>
       </div>

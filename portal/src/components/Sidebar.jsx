@@ -23,6 +23,12 @@ const ChatIcon = () => (
   </svg>
 )
 
+const SqlIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" />
+  </svg>
+)
+
 export default function Sidebar() {
   const [stats, setStats] = useState(null)
   const location = useLocation()
@@ -56,6 +62,12 @@ export default function Sidebar() {
         }>
           <ChatIcon />
           AI Chat
+        </NavLink>
+        <NavLink to="/sql" className={({ isActive }) =>
+          `sidebar-link${isActive ? ' active' : ''}`
+        }>
+          <SqlIcon />
+          SQL Editor
         </NavLink>
       </nav>
 

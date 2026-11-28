@@ -10,15 +10,15 @@
 
 x-common-env: &common-env
   POSTGRES_USER: ${POSTGRES_USER:-postgres}
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
   POSTGRES_DB: ${POSTGRES_DB:-orders}
   AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
-  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-password123}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
   AWS_REGION: ${AWS_REGION:-us-east-1}
   S3_ENDPOINT: http://s3:8333
   POLARIS_URI: http://polaris:8181/api/catalog
   POLARIS_CLIENT_ID: ${POLARIS_ROOT_CLIENT_ID:-root}
-  POLARIS_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET:-s3cr3t}
+  POLARIS_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET:?Set POLARIS_ROOT_CLIENT_SECRET in .env}
   ICEBERG_CATALOG: lakehouse
   KAFKA_BROKER: kafka:9092
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -34,7 +34,7 @@ x-polaris-db-env: &polaris-db-env
   POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
   QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres:5432/polaris
   QUARKUS_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
-  QUARKUS_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-123456}
+  QUARKUS_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
 
 x-spark-image: &spark-image
   build: ./spark
@@ -46,7 +46,7 @@ services:
     image: postgres:15-alpine
     command: ["postgres", "-c", "wal_level=logical"]
     environment: *common-env
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
       - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
@@ -67,11 +67,11 @@ services:
     command: ["mini", "-dir=/data"]
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
-      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-password123}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
       # Single bucket for the entire lakehouse: Polaris places tables at s3://lakehouse/<namespace>/<table>
       S3_BUCKET: lakehouse
     # S3 API, Admin UI (do not publish SeaweedFS 8181: conflicts with Polaris port)
-    ports: ["8333:8333", "23646:23646"]
+    ports: ["127.0.0.1:8333:8333", "127.0.0.1:23646:23646"]
     volumes:
       - ./data/s3:/data
     healthcheck:
@@ -100,7 +100,7 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xms256m -Xmx512m}
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-    ports: ["29092:29092"]
+    ports: ["127.0.0.1:29092:29092"]
     volumes:
       - ./data/kafka:/var/lib/kafka/data
     healthcheck:
@@ -126,7 +126,7 @@ services:
       KEY_CONVERTER_SCHEMAS_ENABLE: "false"
       ENABLE_DEBEZIUM_SCRIPTING: "false"
       HEAP_OPTS: ${CONNECT_HEAP_OPTS:--Xms256m -Xmx512m}
-    ports: ["8083:8083"]
+    ports: ["127.0.0.1:8083:8083"]
     depends_on:
       kafka: { condition: service_healthy }
       postgres: { condition: service_healthy }
@@ -156,7 +156,7 @@ services:
     environment:
       PGHOST: postgres
       PGUSER: ${POSTGRES_USER:-postgres}
-      PGPASSWORD: ${POSTGRES_PASSWORD:-123456}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGDATABASE: ${POSTGRES_DB:-orders}
     depends_on:
       postgres: { condition: service_healthy }
@@ -176,7 +176,7 @@ services:
     command:
       - bootstrap
       - --realm=POLARIS
-      - --credential=POLARIS,${POLARIS_ROOT_CLIENT_ID:-root},${POLARIS_ROOT_CLIENT_SECRET:-s3cr3t}
+      - --credential=POLARIS,${POLARIS_ROOT_CLIENT_ID:-root},${POLARIS_ROOT_CLIENT_SECRET:?Set POLARIS_ROOT_CLIENT_SECRET in .env}
     depends_on:
       polaris-db-init: { condition: service_completed_successfully }
     restart: "no"
@@ -191,13 +191,13 @@ services:
       # Polaris writes metadata.json to S3 directly using these keys (catalog endpointInternal)
       AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
-      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-password123}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
       # Polaris Console (profile apps) calls the API directly from the browser
       QUARKUS_HTTP_CORS_ENABLED: "true"
       QUARKUS_HTTP_CORS_ORIGINS: http://localhost:8088
       QUARKUS_HTTP_CORS_METHODS: GET,POST,PUT,DELETE,PATCH,HEAD,OPTIONS
       QUARKUS_HTTP_CORS_HEADERS: "*"
-    ports: ["8181:8181", "8182:8182"]
+    ports: ["127.0.0.1:8181:8181", "127.0.0.1:8182:8182"]
     depends_on:
       polaris-bootstrap: { condition: service_completed_successfully }
       s3: { condition: service_healthy }
@@ -224,7 +224,7 @@ services:
   trino:
     image: trinodb/trino:483
     environment: *common-env  # lakehouse.properties reads Polaris/S3 keys from env vars (ENV:...)
-    ports: ["8081:8080"]
+    ports: ["127.0.0.1:8081:8080"]
     volumes:
       - ./trino/config.properties:/etc/trino/config.properties:ro
       - ./trino/catalog/lakehouse.properties:/etc/trino/catalog/lakehouse.properties:ro
@@ -242,7 +242,7 @@ services:
       <<: *common-env
       SPARK_MODE: master
       SPARK_MASTER_PORT: "7077"
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
     volumes:
       - ./spark/app:/opt/spark/app
     mem_limit: ${SPARK_MASTER_MEM_LIMIT:-768m}
@@ -283,18 +283,18 @@ services:
         exec airflow scheduler
     environment:
       <<: *common-env
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-123456}@postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/airflow
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
-      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}
       AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
       AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077
-      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "True"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "False"
       AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "300"
       SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-1500m}
       SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-512m}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
-    ports: ["8084:8080"]
+    ports: ["127.0.0.1:8084:8080"]
     volumes:
       - ./airflow/dags:/opt/airflow/dags
       - ./spark/app:/opt/spark/app
@@ -315,9 +315,9 @@ services:
       MB_DB_DBNAME: metabase
       MB_DB_PORT: "5432"
       MB_DB_USER: ${POSTGRES_USER:-postgres}
-      MB_DB_PASS: ${POSTGRES_PASSWORD:-123456}
+      MB_DB_PASS: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MB_DB_HOST: postgres
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     depends_on:
       postgres: { condition: service_healthy }
     mem_limit: ${METABASE_MEM_LIMIT:-1500m}
@@ -328,12 +328,12 @@ services:
     profiles: ["apps"]
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
       GF_INSTALL_PLUGINS: trino-datasource 1.2.0
       # Slack-compatible webhook for alert rules; the default is a dead address so provisioning
       # still loads and alerts are only visible in the Grafana UI
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://127.0.0.1:9/alert-webhook-not-configured}
-    ports: ["3001:3000"]
+    ports: ["127.0.0.1:3001:3000"]
     volumes:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -352,10 +352,10 @@ services:
       KAFKA_CLUSTERS_0_NAME: kraft-cluster
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: PLAINTEXT
-      KAFKA_CLUSTERS_0_READONLY: "false"
+      KAFKA_CLUSTERS_0_READONLY: "true"
       KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium-connect
       KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect:8083
-    ports: ["8085:8080"]
+    ports: ["127.0.0.1:8085:8080"]
     depends_on:
       - kafka
     mem_limit: ${KAFKA_UI_MEM_LIMIT:-512m}
@@ -368,12 +368,14 @@ services:
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
       <<: *common-env
+      API_KEY: ${API_KEY:-}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:3002,http://localhost:5173}
       MIMO_API_KEY: ${MIMO_API_KEY:-}
       MIMO_BASE_URL: ${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
       MIMO_MODEL: ${MIMO_MODEL:-mimo-v2.5}
       # Windows bind mounts do not emit inotify events -> use polling for --reload
       WATCHFILES_FORCE_POLLING: "true"
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]
     volumes:
       - ./api:/app
       - ./dbt/models:/dbt/models:ro  # table/column docs + FKs for the chatbot's schema prompt
@@ -389,11 +391,12 @@ services:
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
       <<: *common-env
+      API_KEY: ${API_KEY:-}
       DBT_MODELS_DIR: /dbt/models
       TABLES_PY_PATH: /common/tables.py
       CORS_ORIGINS: ${CATALOG_CORS_ORIGINS:-http://localhost:3002}
       WATCHFILES_FORCE_POLLING: "true"
-    ports: ["8087:8000"]
+    ports: ["127.0.0.1:8087:8000"]
     volumes:
       - ./catalog-api:/app
       - ./dbt:/dbt:ro
@@ -413,7 +416,7 @@ services:
     build: ./portal
     image: ${PORTAL_IMAGE:-lakehouse-portal:latest}
     profiles: ["apps"]
-    ports: ["3002:80"]
+    ports: ["127.0.0.1:3002:80"]
     depends_on:
       - catalog-api
       - fastapi
@@ -435,7 +438,7 @@ services:
       VITE_POLARIS_REALM: POLARIS
       VITE_POLARIS_REALM_HEADER_NAME: Polaris-Realm
       VITE_POLARIS_PRINCIPAL_SCOPE: PRINCIPAL_ROLE:ALL
-    ports: ["8088:8080"]
+    ports: ["127.0.0.1:8088:8080"]
     depends_on:
       - polaris
     mem_limit: ${POLARIS_CONSOLE_MEM_LIMIT:-256m}

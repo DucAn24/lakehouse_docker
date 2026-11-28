@@ -200,6 +200,18 @@ class TestSearch:
         assert client.get("/search?q=customer").status_code == 200
 
 
+class TestCatalogApiKeyAuth:
+    def test_requires_key_when_configured(self, monkeypatch):
+        monkeypatch.setenv("API_KEY", "cat-secret")
+        app_obj = _make_app()
+        from fastapi.testclient import TestClient
+
+        tc = TestClient(app_obj)
+        assert tc.get("/health").status_code == 200
+        assert tc.get("/tables").status_code == 401
+        assert tc.get("/tables", headers={"X-API-Key": "cat-secret"}).status_code == 200
+
+
 class TestLineage:
     def test_full_lineage(self, client):
         resp = client.get("/lineage")

@@ -136,3 +136,36 @@ class TestApiKeyAuth:
     def test_accepted_when_correct_key_provided(self, authed_client):
         resp = authed_client.get("/apis", headers={"X-API-Key": "secret123"})
         assert resp.status_code == 200
+
+
+class TestSqlSecurityGuardrails:
+    def test_blocks_system_schema(self, client):
+        resp = client.post("/sql/execute", json={"sql": "SELECT * FROM system.runtime.nodes", "limit": 10})
+        assert resp.status_code == 400
+
+    def test_wraps_limit_even_when_limit_in_string(self, monkeypatch):
+        app_mod = _load_api_app(monkeypatch)
+        from fastapi.testclient import TestClient
+
+        executed = []
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.description = [("v",)]
+        mock_cursor.fetchall.return_value = [("limit",)]
+        mock_cursor.execute.side_effect = lambda q: executed.append(q)
+        mock_conn.cursor.return_value = mock_cursor
+
+        with patch("trino.dbapi.connect", return_value=mock_conn):
+            tc = TestClient(app_mod.app)
+            resp = tc.post("/sql/execute", json={"sql": "SELECT 'limit' AS v", "limit": 25})
+
+        assert resp.status_code == 200
+        assert any(q.endswith("LIMIT 25") for q in executed)
+
+    def test_describe_table_rejects_invalid_identifier(self, monkeypatch):
+        _load_api_app(monkeypatch)
+        from core.chatbot import describe_table
+
+        fn = describe_table.func if hasattr(describe_table, "func") else describe_table
+        res = fn("dim_customer; DROP TABLE x")
+        assert "error" in res

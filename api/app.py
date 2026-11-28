@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 from datetime import datetime
@@ -25,7 +26,7 @@ _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 async def verify_api_key(api_key: str = Depends(_api_key_header)):
     """Validate the API key when API_KEY is set; skip when it is empty (dev mode)."""
-    if API_KEY and api_key != API_KEY:
+    if API_KEY and not hmac.compare_digest(api_key or "", API_KEY):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
@@ -79,8 +80,8 @@ class ChatSessionRequest(BaseModel):
 
 # SQL Editor endpoints
 class SqlExecuteRequest(BaseModel):
-    sql: str
-    limit: int = 100
+    sql: str = Field(min_length=1, max_length=10000)
+    limit: int = Field(default=100, ge=1, le=1000)
 
 @app.post("/sql/execute")
 async def execute_sql_direct(request: SqlExecuteRequest):
@@ -92,8 +93,9 @@ async def execute_sql_direct(request: SqlExecuteRequest):
         return result
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query error: {str(e)}")
+    except Exception:
+        logger.exception("SQL execution failed")
+        raise HTTPException(status_code=500, detail="Query execution failed.")
 
 
 

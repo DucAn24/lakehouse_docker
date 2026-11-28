@@ -1,4 +1,4 @@
--- Hiệu năng bán hàng theo loại thiết bị (Device Performance)
+-- Sales performance by device type (Device Performance)
 SELECT 
     d.device,
     COUNT(DISTINCT o.order_id) AS total_orders,

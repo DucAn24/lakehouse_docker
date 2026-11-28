@@ -304,7 +304,7 @@ RULES YOU MUST FOLLOW (CRITICAL & STRICT)
 
 6. Provide brief, meaningful insights after returning the data.
 
-7. Language Preference: Always respond in the language the user asked in. If the user asks in Vietnamese ("năm có doanh thu cao nhất"), reply in Vietnamese! If the user asks in English, reply in English! Keep technical SQL code blocks in SQL.
+7. Language Preference: Always respond in the language the user asked in. If the user asks in another language, reply in that language! If the user asks in English, reply in English! Keep technical SQL code blocks in SQL.
 """
 
 

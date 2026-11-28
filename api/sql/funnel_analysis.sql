@@ -1,4 +1,4 @@
--- Phân tích phễu chuyển đổi Clickstream (Funnel Analysis)
+-- Clickstream conversion funnel analysis (Funnel Analysis)
 SELECT 
     event_type,
     COUNT(DISTINCT session_sk) AS unique_sessions,

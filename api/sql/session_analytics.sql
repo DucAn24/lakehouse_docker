@@ -1,4 +1,4 @@
--- Phân tích phiên hoạt động theo thiết bị và nguồn truy cập
+-- Session analytics by device and traffic source
 SELECT 
     d.device,
     ts.traffic_source,

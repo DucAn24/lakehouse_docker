@@ -1,11 +1,11 @@
 # ==========================================
 # E-Commerce & Clickstream Lakehouse — Docker Compose
 # ==========================================
-# Bản chuyển đổi từ Helm chart (helm/lakehouse) sang Docker Compose.
+# Converted from Helm chart (helm/lakehouse) to Docker Compose.
 #   docker compose up -d                  → core ETL stack (Postgres, SeaweedFS S3, Kafka, Debezium, Polaris, Trino, Spark, Airflow)
-#   docker compose --profile apps up -d   → thêm Metabase, Grafana, Kafka UI, FastAPI chatbot, Catalog API, Portal, Polaris Console
-# Bảng: Apache Iceberg; catalog: Apache Polaris (Iceberg REST) tên `lakehouse`, dùng chung cho Spark, Trino, PyIceberg, DuckDB...
-# Biến môi trường lấy từ .env (copy từ .env.example).
+#   docker compose --profile apps up -d   → adds Metabase, Grafana, Kafka UI, FastAPI chatbot, Catalog API, Portal, Polaris Console
+# Tables: Apache Iceberg; catalog: Apache Polaris (Iceberg REST) named `lakehouse`, shared by Spark, Trino, PyIceberg, DuckDB...
+# Environment variables loaded from .env (copy from .env.example).
 # ==========================================
 
 x-common-env: &common-env
@@ -28,7 +28,7 @@ x-common-env: &common-env
   TRINO_SCHEMA: gold
   TRINO_USER: admin
 
-# Polaris lưu metadata trong database `polaris` của service postgres (relational-jdbc)
+# Polaris stores metadata in the `polaris` database on the postgres service (relational-jdbc)
 x-polaris-db-env: &polaris-db-env
   POLARIS_PERSISTENCE_TYPE: relational-jdbc
   POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
@@ -60,17 +60,17 @@ services:
     mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
     restart: unless-stopped
 
-  # S3 storage = SeaweedFS (`weed mini`: master + volume + filer + S3 trong một container).
-  # Key S3 và bucket tạo từ env lúc khởi động (idempotent).
+  # S3 storage = SeaweedFS (`weed mini`: master + volume + filer + S3 in one container).
+  # S3 keys and bucket are created from env at startup (idempotent).
   s3:
     image: chrislusf/seaweedfs:4.48
     command: ["mini", "-dir=/data"]
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-password123}
-      # Một bucket cho cả lakehouse: Polaris đặt bảng ở s3://lakehouse/<namespace>/<table>
+      # Single bucket for the entire lakehouse: Polaris places tables at s3://lakehouse/<namespace>/<table>
       S3_BUCKET: lakehouse
-    # S3 API, Admin UI (không publish 8181 của SeaweedFS: trùng cổng Polaris)
+    # S3 API, Admin UI (do not publish SeaweedFS 8181: conflicts with Polaris port)
     ports: ["8333:8333", "23646:23646"]
     volumes:
       - ./data/s3:/data
@@ -149,8 +149,8 @@ services:
     entrypoint: ["/bin/sh", "/connectors/register-connectors.sh"]
     restart: "no"
 
-  # Apache Polaris — Iceberg REST catalog `lakehouse` dùng chung cho mọi engine.
-  # Không vend credential (stsUnavailable): client dùng key S3 của chính nó.
+  # Apache Polaris — Iceberg REST catalog `lakehouse` shared across all engines.
+  # No credential vending (stsUnavailable): clients use their own S3 keys.
   polaris-db-init:
     image: postgres:15-alpine
     environment:
@@ -163,15 +163,16 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        # init-databases.sh chỉ chạy khi volume postgres còn trống → tạo DB polaris nếu thiếu
-        psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'polaris'" | grep -q 1           || psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE polaris"
+        # init-databases.sh only runs when postgres volume is empty -> create polaris DB if missing
+        psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'polaris'" | grep -q 1 \
+          || psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE polaris"
         echo "✓ Database polaris ready"
     restart: "no"
 
   polaris-bootstrap:
     image: apache/polaris-admin-tool:${POLARIS_VERSION:-1.7.0}
     environment: *polaris-db-env
-    # Idempotent: realm đã bootstrap thì bỏ qua (credential root giữ nguyên)
+    # Idempotent: skips if realm is already bootstrapped (root credentials preserved)
     command:
       - bootstrap
       - --realm=POLARIS
@@ -187,11 +188,11 @@ services:
       POLARIS_REALM_CONTEXT_REALMS: POLARIS
       QUARKUS_OTEL_SDK_DISABLED: "true"
       polaris.readiness.ignore-severe-issues: "true"
-      # Polaris tự ghi metadata.json lên S3 bằng key này (endpointInternal của catalog)
+      # Polaris writes metadata.json to S3 directly using these keys (catalog endpointInternal)
       AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-password123}
-      # Polaris Console (profile apps) gọi API thẳng từ trình duyệt
+      # Polaris Console (profile apps) calls the API directly from the browser
       QUARKUS_HTTP_CORS_ENABLED: "true"
       QUARKUS_HTTP_CORS_ORIGINS: http://localhost:8088
       QUARKUS_HTTP_CORS_METHODS: GET,POST,PUT,DELETE,PATCH,HEAD,OPTIONS
@@ -209,7 +210,7 @@ services:
     mem_limit: ${POLARIS_MEM_LIMIT:-768m}
     restart: unless-stopped
 
-  # Tạo catalog `lakehouse`, quyền, namespace bronze/silver/gold/monitoring (idempotent)
+  # Create catalog `lakehouse`, grants, and bronze/silver/gold/monitoring namespaces (idempotent)
   polaris-init:
     image: curlimages/curl:latest
     environment: *common-env
@@ -222,7 +223,7 @@ services:
 
   trino:
     image: trinodb/trino:483
-    environment: *common-env  # lakehouse.properties đọc key Polaris/S3 từ biến môi trường (ENV:...)
+    environment: *common-env  # lakehouse.properties reads Polaris/S3 keys from env vars (ENV:...)
     ports: ["8081:8080"]
     volumes:
       - ./trino/config.properties:/etc/trino/config.properties:ro
@@ -370,7 +371,7 @@ services:
       MIMO_API_KEY: ${MIMO_API_KEY:-}
       MIMO_BASE_URL: ${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
       MIMO_MODEL: ${MIMO_MODEL:-mimo-v2.5}
-      # Bind mount từ Windows không phát sự kiện inotify → dùng polling cho --reload
+      # Windows bind mounts do not emit inotify events -> use polling for --reload
       WATCHFILES_FORCE_POLLING: "true"
     ports: ["8000:8000"]
     volumes:
@@ -419,8 +420,8 @@ services:
     mem_limit: ${PORTAL_MEM_LIMIT:-256m}
     restart: unless-stopped
 
-  # Web UI của Polaris (catalog, namespace, bảng, principal/role). Chưa có image chính thức →
-  # build từ apache/polaris-tools, pin commit. Đăng nhập bằng POLARIS_ROOT_CLIENT_ID/SECRET.
+  # Polaris Web UI (catalogs, namespaces, tables, principals/roles). No official image yet ->
+  # built from apache/polaris-tools at a pinned commit. Sign in with POLARIS_ROOT_CLIENT_ID/SECRET.
   polaris-console:
     build:
       context: https://github.com/apache/polaris-tools.git#8ffe1e52ed78579a815905d8414702d1082e5a18:console
@@ -428,7 +429,7 @@ services:
     image: ${POLARIS_CONSOLE_IMAGE:-lakehouse-polaris-console:latest}
     profiles: ["apps"]
     environment:
-      # Trình duyệt gọi thẳng Polaris → dùng cổng publish trên host (CORS đã mở cho :8088)
+      # Browser calls Polaris directly -> use host-published port (CORS enabled for :8088)
       VITE_POLARIS_API_URL: http://localhost:8181
       VITE_OAUTH_TOKEN_URL: http://localhost:8181/api/catalog/v1/oauth/tokens
       VITE_POLARIS_REALM: POLARIS

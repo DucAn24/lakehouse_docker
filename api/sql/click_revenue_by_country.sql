@@ -1,4 +1,4 @@
--- Doanh thu Clickstream theo quốc gia và hành vi chiết khấu
+-- Clickstream revenue by country and discount behavior
 SELECT 
     c.country,
     COUNT(DISTINCT o.order_id) AS total_orders,

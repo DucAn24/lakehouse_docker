@@ -1,6 +1,6 @@
-# Seed dữ liệu Olist + Clickstream vào PostgreSQL (Docker Compose)
-# Dataset được mount read-only vào postgres:/data, Script/ vào postgres:/sql
-# Chạy từ thư mục lakehouse_docker:  .\scripts\seed-data.ps1
+# Seed Olist + Clickstream data into PostgreSQL (Docker Compose)
+# Dataset is mounted read-only at postgres:/data, postgres/sql/ at postgres:/sql
+# Run from lakehouse_docker directory:  .\scripts\seed-data.ps1
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Các file SQL dùng đường dẫn /tmp/olist và /tmp/clickstream → symlink sang /data
+# SQL files reference /tmp/olist and /tmp/clickstream paths -> symlink to /data
 docker compose exec -T postgres sh -c "ln -sfn /data/olist /tmp/olist && ln -sfn /data/clickstream /tmp/clickstream"
 
 $Scripts = @(

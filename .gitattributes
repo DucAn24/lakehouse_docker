@@ -1,4 +1,4 @@
-# Script/config mount vào container Linux phải giữ LF (core.autocrlf=true trên Windows sẽ đổi sang CRLF)
+# Scripts/configs mounted into Linux containers must keep LF (core.autocrlf=true on Windows converts to CRLF)
 *.sh text eol=lf
 *.properties text eol=lf
 *.xml text eol=lf

@@ -1,11 +1,11 @@
 import logging
 import os
 from datetime import datetime
+from typing import Any, Dict, List, Optional
 import time
-from fastapi import FastAPI, Query, HTTPException, Request
+from fastapi import FastAPI, Query, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 from core import execute_sql_with_filters, get_sql_schema, execute_raw_query
@@ -15,34 +15,62 @@ from config import get_available_sql_files, validate_sql_file_exists
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# API key authentication (optional: set API_KEY env to enable)
+# ---------------------------------------------------------------------------
+
+API_KEY = os.getenv("API_KEY", "")
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+async def verify_api_key(api_key: str = Depends(_api_key_header)):
+    """Validate the API key when API_KEY is set; skip when it is empty (dev mode)."""
+    if API_KEY and api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+# ---------------------------------------------------------------------------
+# App & CORS
+# ---------------------------------------------------------------------------
+
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv("API_CORS_ORIGINS", "http://localhost:3002,http://localhost:5173").split(",")
+    if o.strip()
+]
+
 app = FastAPI(
     title="Trino SQL API",
     description="API for SQL queries on Trino with MiMo AI Chatbot",
-    version="2.0.0"
+    version="2.0.0",
+    dependencies=[Depends(verify_api_key)],
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
-
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-
-@app.get("/")
-async def root():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str = Field(default="default", min_length=1, max_length=128)
 
+class QueryResult(BaseModel):
+    """One query the chatbot ran: what the UI needs to render SQL, table and chart."""
+    sql: str
+    columns: List[str]
+    rows: List[Dict[str, Any]]
+    row_count: int
+    truncated: bool = False
+    execution_ms: Optional[int] = None
+    chart: Optional[Dict[str, Any]] = None
+
 class ChatResponse(BaseModel):
     response: str
+    queries: List[QueryResult] = []
     timestamp: str
     conversation_id: str
 
@@ -127,10 +155,11 @@ async def chat_with_bot(request: ChatRequest):
     try:
         logger.info(f"Chat request received: {request.message[:50]}...")
         chatbot = get_chatbot()
-        response = chatbot.chat(request.message, request.conversation_id)
+        response, queries = chatbot.chat(request.message, request.conversation_id)
         logger.info("Chat response generated successfully")
         return ChatResponse(
             response=response,
+            queries=queries,
             timestamp=datetime.now().isoformat(),
             conversation_id=request.conversation_id,
         )
@@ -168,6 +197,21 @@ async def get_chat_history(conversation_id: str = Query("default", min_length=1,
         "history": chatbot.get_history(conversation_id),
         "conversation_id": conversation_id,
         "timestamp": datetime.now().isoformat()
+    }
+
+
+@app.get("/chat/suggestions")
+async def get_chat_suggestions():
+    return {
+        "suggestions": [
+            "What's the total revenue?",
+            "Show me the top 5 product categories by sales",
+            "How many customers do we have?",
+            "Show conversion funnel analysis",
+            "Revenue breakdown by device type",
+            "What's the average review score?",
+        ],
+        "timestamp": datetime.now().isoformat(),
     }
 
 

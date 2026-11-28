@@ -1,4 +1,4 @@
-# Đăng ký lại Debezium connectors (connectors/*.json) — chạy từ bất kỳ đâu
+# Re-register Debezium connectors (connectors/*.json) — runnable from anywhere
 Set-Location (Join-Path $PSScriptRoot "..")
 docker compose run --rm connect-init
 Write-Host "`nCurrent connectors:" -ForegroundColor Cyan

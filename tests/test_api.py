@@ -130,6 +130,7 @@ class TestApiKeyAuth:
         assert resp.status_code == 200
 
     def test_blocked_when_key_configured_but_missing(self, authed_client):
+        assert authed_client.get("/health").status_code == 200
         resp = authed_client.get("/apis")
         assert resp.status_code == 401
 
@@ -169,3 +170,36 @@ class TestSqlSecurityGuardrails:
         fn = describe_table.func if hasattr(describe_table, "func") else describe_table
         res = fn("dim_customer; DROP TABLE x")
         assert "error" in res
+
+
+class TestDynamicSqlFilters:
+    def test_wraps_aggregated_template_as_subquery(self, monkeypatch):
+        _load_api_app(monkeypatch)
+        from core.sql_query import build_dynamic_filters
+
+        base_sql = (
+            "SELECT region, SUM(total) AS total_revenue "
+            "FROM lakehouse.gold.fact_orders GROUP BY region ORDER BY total_revenue DESC LIMIT 5;"
+        )
+        filtered = build_dynamic_filters(
+            base_sql,
+            {"region": "Southeast", "total_revenue_gte": "1000.5", "order_date_from": "2024-01-01"},
+        )
+        assert filtered.startswith("SELECT * FROM (SELECT region,")
+        assert ") AS _base WHERE " in filtered
+        assert "region = 'Southeast'" in filtered
+        assert "total_revenue >= 1000.5" in filtered
+        assert "order_date >= DATE'2024-01-01'" in filtered
+        assert "LIMIT 5;" not in filtered
+
+    def test_handles_subquery_where_without_breaking_order_by(self, monkeypatch):
+        _load_api_app(monkeypatch)
+        from core.sql_query import build_dynamic_filters
+
+        base_sql = (
+            "SELECT event_type, COUNT(*) AS total_events FROM lakehouse.gold.fact_clickstream_events "
+            "WHERE event_type IN (SELECT event_type FROM t WHERE active = true) "
+            "GROUP BY event_type ORDER BY total_events DESC"
+        )
+        filtered = build_dynamic_filters(base_sql, {"event_type": "PURCHASE"})
+        assert filtered.endswith(") AS _base WHERE event_type = 'PURCHASE'")

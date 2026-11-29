@@ -80,6 +80,11 @@ def _parse_table_registry() -> Dict[str, Dict[str, str]]:
     return layers
 
 
+def _parse_bronze_topics() -> Dict[str, str]:
+    """Bronze table -> Debezium topic (e.g. 'olist.public.olist_orders') from common/tables.py."""
+    return {k: str(v) for k, v in _registry_literals().get("_BRONZE_TOPICS", {}).items()}
+
+
 def _parse_silver_keys() -> Dict[str, List[str]]:
     """SILVER_KEYS from common/tables.py."""
     return {k: list(v) for k, v in _registry_literals().get("SILVER_KEYS", {}).items()}
@@ -256,15 +261,23 @@ class MetadataStore:
 
     def _load_row_counts(self) -> None:
         try:
-            gold = [(f"gold/{t['name']}", t["name"]) for t in self._tables.get("gold", [])]
-            with ThreadPoolExecutor(max_workers=TRINO_WORKERS) as pool:
-                counts = list(pool.map(lambda kv: _row_count(GOLD_SCHEMA, kv[1]), gold))
-            self._row_counts = {key: n for (key, _), n in zip(gold, counts)}
+            # Only scan Trino for gold tables whose Iceberg snapshot summary did not provide total-records
+            gold = [
+                (f"gold/{t['name']}", t["name"])
+                for t in self._tables.get("gold", [])
+                if t.get("row_count") is None
+            ]
+            if gold:
+                with ThreadPoolExecutor(max_workers=TRINO_WORKERS) as pool:
+                    counts = list(pool.map(lambda kv: _row_count(GOLD_SCHEMA, kv[1]), gold))
+                for (key, _), n in zip(gold, counts):
+                    self._row_counts[key] = n
+                    if key in self._table_index and n is not None:
+                        self._table_index[key]["row_count"] = n
             self._counts_expires = time.monotonic() + ROW_COUNT_TTL
-            for key, n in self._row_counts.items():
-                if key in self._table_index:
-                    self._table_index[key]["row_count"] = n
-            self._stats["total_gold_rows"] = sum(n for n in self._row_counts.values() if n)
+            self._stats["total_gold_rows"] = sum(
+                t["row_count"] for t in self._tables.get("gold", []) if t.get("row_count")
+            )
         except Exception as e:
             logger.warning("Row count refresh failed: %s", e)
             self._counts_expires = time.monotonic() + 60
@@ -284,6 +297,8 @@ class MetadataStore:
             locations = list(pool.map(lambda j: iceberg.location(*j), jobs))
         columns_by_table = dict(zip(jobs, described))
         location_by_table = dict(zip(jobs, locations))
+        # _load() is already cached by iceberg.location() above, so reading snapshot total-records is instant
+        iceberg_counts = {j: iceberg.total_records(*j) for j in jobs}
 
         tables_by_layer: Dict[str, List[Dict[str, Any]]] = {}
         index: Dict[str, Dict[str, Any]] = {}
@@ -304,6 +319,8 @@ class MetadataStore:
 
                 dq_info = dq.get((layer, table_name))
                 dq_score = round(dq_info["passed"] / dq_info["total"] * 100) if dq_info and dq_info["total"] else None
+                meta_count = iceberg_counts.get((layer, table_name))
+                row_count = meta_count if meta_count is not None else self._row_counts.get(f"{layer}/{table_name}")
 
                 info: Dict[str, Any] = {
                     "name": table_name,
@@ -314,10 +331,10 @@ class MetadataStore:
                     "description": docs.table_desc.get(table_name, ""),
                     "columns": enriched_columns,
                     "column_count": len(enriched_columns),
-                    "row_count": self._row_counts.get(f"{layer}/{table_name}"),
+                    "row_count": row_count,
                     "dq_score": dq_score,
                     "dq_last_checked": dq_info["last_checked"] if dq_info else None,
-                    "primary_keys": silver_keys.get(table_name, []),
+                    "primary_keys": silver_keys.get(table_name, []) if layer == "silver" else [],
                 }
                 layer_tables.append(info)
                 index[f"{layer}/{table_name}"] = info
@@ -325,7 +342,7 @@ class MetadataStore:
 
         self._stats = {
             "total_tables": len(index),
-            "total_gold_rows": sum(n for n in self._row_counts.values() if n),
+            "total_gold_rows": sum(t["row_count"] for t in tables_by_layer.get("gold", []) if t.get("row_count")),
             "layers": {layer: len(tbls) for layer, tbls in tables_by_layer.items()},
         }
         self._tables = tables_by_layer

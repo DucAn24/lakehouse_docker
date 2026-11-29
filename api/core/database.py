@@ -78,6 +78,7 @@ def get_trino_connection():
             user=config["user"],
             catalog=config["catalog"],
             schema=config["schema"],
+            http_scheme=config["http_scheme"],
         )
         yield conn
     except Exception as e:

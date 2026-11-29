@@ -44,7 +44,6 @@ app = FastAPI(
     title="Trino SQL API",
     description="API for SQL queries on Trino with MiMo AI Chatbot",
     version="2.0.0",
-    dependencies=[Depends(verify_api_key)],
 )
 
 app.add_middleware(
@@ -54,6 +53,11 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-API-Key"],
 )
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
@@ -83,7 +87,7 @@ class SqlExecuteRequest(BaseModel):
     sql: str = Field(min_length=1, max_length=10000)
     limit: int = Field(default=100, ge=1, le=1000)
 
-@app.post("/sql/execute")
+@app.post("/sql/execute", dependencies=[Depends(verify_api_key)])
 async def execute_sql_direct(request: SqlExecuteRequest):
     """Execute raw SQL on Trino (SELECT only)."""
     try:
@@ -100,11 +104,11 @@ async def execute_sql_direct(request: SqlExecuteRequest):
 
 
 # Dynamic endpoint
-@app.get("/api/v1/{sql_file_name}")
+@app.get("/api/v1/{sql_file_name}", dependencies=[Depends(verify_api_key)])
 async def get_data_universal(
     sql_file_name: str,
     request: Request,
-    limit: int = Query(50, le=10000, description="Limit results")
+    limit: int = Query(50, ge=1, le=1000, description="Limit results")
 ):
 
     if not validate_sql_file_exists(sql_file_name):
@@ -125,7 +129,7 @@ async def get_data_universal(
     }
 
 # Get schema information
-@app.get("/api/v1/{sql_file_name}/schema")
+@app.get("/api/v1/{sql_file_name}/schema", dependencies=[Depends(verify_api_key)])
 async def get_schema_endpoint(sql_file_name: str):
 
     if not validate_sql_file_exists(sql_file_name):
@@ -133,7 +137,7 @@ async def get_schema_endpoint(sql_file_name: str):
 
     return get_sql_schema(sql_file_name)
 
-@app.get("/apis")
+@app.get("/apis", dependencies=[Depends(verify_api_key)])
 async def list_apis():
     return {
         "endpoint": "/api/v1/{sql_file_name}",
@@ -152,7 +156,7 @@ async def list_apis():
     }
 
 # Chatbot endpoints
-@app.post("/chat", response_model=ChatResponse)
+@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(verify_api_key)])
 async def chat_with_bot(request: ChatRequest):
     try:
         logger.info(f"Chat request received: {request.message[:50]}...")
@@ -181,7 +185,7 @@ async def chat_with_bot(request: ChatRequest):
         )
 
 
-@app.post("/chat/reset")
+@app.post("/chat/reset", dependencies=[Depends(verify_api_key)])
 async def reset_chat(request: ChatSessionRequest = ChatSessionRequest()):
     chatbot = get_chatbot()
     chatbot.reset(request.conversation_id)
@@ -192,7 +196,7 @@ async def reset_chat(request: ChatSessionRequest = ChatSessionRequest()):
     }
 
 
-@app.get("/chat/history")
+@app.get("/chat/history", dependencies=[Depends(verify_api_key)])
 async def get_chat_history(conversation_id: str = Query("default", min_length=1, max_length=128)):
     chatbot = get_chatbot()
     return {
@@ -202,7 +206,7 @@ async def get_chat_history(conversation_id: str = Query("default", min_length=1,
     }
 
 
-@app.get("/chat/suggestions")
+@app.get("/chat/suggestions", dependencies=[Depends(verify_api_key)])
 async def get_chat_suggestions():
     return {
         "suggestions": [

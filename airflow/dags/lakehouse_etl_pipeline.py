@@ -56,6 +56,7 @@ with DAG(
     schedule="@daily",
     start_date=datetime(2024, 1, 1),
     catchup=False,
+    max_active_runs=1,
     default_args=DEFAULT_ARGS,
     tags=["lakehouse", "spark", "dbt", "etl", "medallion"],
     doc_md=__doc__,

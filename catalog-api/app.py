@@ -33,7 +33,7 @@ app = FastAPI(
 
 # The portal reaches this API through its nginx proxy (same origin); CORS only matters for
 # direct access, so allow just the configured origins (comma-separated), no credentials.
-CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3002").split(",") if o.strip()]
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3002,http://localhost:5173").split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,

@@ -236,3 +236,69 @@ class TestCache:
     def test_invalidate_with_correct_header(self, client):
         resp = client.post("/cache/invalidate", headers={"X-Requested-With": "catalog-portal"})
         assert resp.status_code == 200
+
+
+class TestLineageBuilder:
+    def test_derives_postgres_sources_lookups_and_gold_refs(self, monkeypatch):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+        monkeypatch.setenv("TABLES_PY_PATH", os.path.join(repo_root, "spark", "app", "common", "tables.py"))
+        monkeypatch.setenv("DBT_MODELS_DIR", os.path.join(repo_root, "dbt", "models"))
+
+        _make_app()
+        from core.lineage import LineageGraph
+
+        graph = LineageGraph().full_graph()
+        node_ids = {n["id"] for n in graph["nodes"]}
+        edges = {(e["source"], e["target"]) for e in graph["edges"]}
+
+        # Real Postgres source nodes from _BRONZE_TOPICS, not a bogus "source/lakehouse" node
+        assert "source/olist" in node_ids
+        assert "source/clickstream" in node_ids
+        assert "source/lakehouse" not in node_ids
+        assert ("source/olist", "bronze/olist_orders") in edges
+        assert ("source/clickstream", "bronze/click_orders") in edges
+
+        # Bronze lookup tables feed their silver consumers
+        assert ("bronze/olist_geolocation", "silver/olist_customers") in edges
+        assert ("bronze/olist_geolocation", "silver/olist_sellers") in edges
+        assert ("bronze/product_category_translation", "silver/olist_products") in edges
+
+        # Gold-to-gold ref() edges resolve to gold nodes, never fake silver nodes
+        assert ("gold/dim_customer", "gold/fact_orders") in edges
+        assert "silver/dim_customer" not in node_ids
+
+
+class TestMetadataRowCounts:
+    def test_populates_bronze_silver_gold_row_counts_from_iceberg(self, monkeypatch):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+        monkeypatch.setenv("TABLES_PY_PATH", os.path.join(repo_root, "spark", "app", "common", "tables.py"))
+        monkeypatch.setenv("DBT_MODELS_DIR", os.path.join(repo_root, "dbt", "models"))
+
+        _make_app()
+        import core.metadata as meta_mod
+
+        fake_counts = {
+            ("bronze", "olist_orders"): 500,
+            ("silver", "olist_orders"): 480,
+            ("gold", "fact_orders"): 1200,
+        }
+        with (
+            patch.object(meta_mod, "_describe_table", return_value=[]),
+            patch.object(meta_mod, "_load_dq_scores", return_value={}),
+            patch.object(meta_mod.iceberg, "location", return_value="s3://lakehouse/x"),
+            patch.object(meta_mod.iceberg, "total_records", side_effect=lambda layer, tbl: fake_counts.get((layer, tbl))),
+        ):
+            ms = meta_mod.MetadataStore()
+            ms._build()
+
+        bronze_orders = ms._table_index["bronze/olist_orders"]
+        silver_orders = ms._table_index["silver/olist_orders"]
+        gold_orders = ms._table_index["gold/fact_orders"]
+
+        assert bronze_orders["row_count"] == 500
+        assert silver_orders["row_count"] == 480
+        assert gold_orders["row_count"] == 1200
+        assert ms._stats["total_gold_rows"] == 1200
+        # Primary keys only attached to silver, not bronze
+        assert bronze_orders["primary_keys"] == []
+        assert silver_orders["primary_keys"] == ["order_id"]

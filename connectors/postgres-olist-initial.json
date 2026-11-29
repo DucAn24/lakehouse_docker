@@ -6,9 +6,9 @@
 
     "database.hostname": "postgres",
     "database.port": "5432",
-    "database.user": "postgres",
-    "database.password": "123456",
-    "database.dbname": "orders",
+    "database.user": "${POSTGRES_USER}",
+    "database.password": "${POSTGRES_PASSWORD}",
+    "database.dbname": "${POSTGRES_DB}",
 
     "topic.prefix": "olist",
 

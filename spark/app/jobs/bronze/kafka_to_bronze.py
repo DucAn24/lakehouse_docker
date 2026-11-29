@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 
 from pyspark.sql.functions import from_json, col
 from pyspark.sql.types import (
@@ -13,6 +14,7 @@ from pyspark.sql.types import (
 
 from common.catalog import create_or_replace
 from common.config import create_spark_session, get_logger, KAFKA_BOOTSTRAP
+from common.metrics import record_metric
 from common.tables import BRONZE_TOPICS, table_id
 
 logger = get_logger("kafka_to_bronze")
@@ -198,6 +200,8 @@ SCHEMAS: dict[str, StructType] = {
 def process_topic_batch(spark, topic_name: str, table_schema: StructType):
     """Read a single Kafka topic in batch mode and write it to its Bronze Iceberg table."""
     logger.info("Processing topic: %s", topic_name)
+    start = time.time()
+    table_name = TOPIC_TABLES[topic_name]
 
     cdc_payload_schema = StructType(
         [
@@ -246,12 +250,35 @@ def process_topic_batch(spark, topic_name: str, table_schema: StructType):
         )
     )
 
-    bronze_table = table_id("bronze", TOPIC_TABLES[topic_name])
+    bronze_table = table_id("bronze", table_name)
 
     try:
         create_or_replace(df_parsed, bronze_table)
-        logger.info("Overwrote %s with %s", bronze_table, topic_name)
-    except Exception:
+        row_count = spark.table(bronze_table).count()
+        duration = round(time.time() - start, 2)
+        record_metric(
+            spark,
+            "bronze",
+            table_name,
+            row_count=row_count,
+            duration_sec=duration,
+            status="success",
+            write_mode="overwrite",
+            rows_inserted=row_count,
+        )
+        logger.info("Overwrote %s with %s (%d rows in %.2fs)", bronze_table, topic_name, row_count, duration)
+    except Exception as exc:
+        duration = round(time.time() - start, 2)
+        record_metric(
+            spark,
+            "bronze",
+            table_name,
+            row_count=-1,
+            duration_sec=duration,
+            status="failed",
+            error_message=str(exc),
+            write_mode="overwrite",
+        )
         logger.exception("Failed to write to %s", topic_name)
         raise
 

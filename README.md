@@ -251,24 +251,24 @@ The platform includes production-ready monitoring and alerting provisioned out o
   - Clickstream conversion funnels, bounce rates, device and traffic distribution.
 - **Webhook Alerting Integration**:
   - Configure `ALERT_WEBHOOK_URL` in `.env` (compatible with Slack, Discord `/slack`, Mattermost).
-  - Airflow triggers instant notifications on task failure via [`airflow/dags/alerting.py`](file:///d:/Projects/lakehouse_docker/airflow/dags/alerting.py).
+  - Airflow triggers instant notifications on task failure via [`airflow/dags/alerting.py`](airflow/dags/alerting.py).
   - Grafana alert rules actively monitor table freshness and DQ breach thresholds.
 
 ### 5. Natural Language Analytics Chatbot
 
 An integrated AI assistant running under the `apps` profile:
-- Built with **FastAPI** and styled with modern dark-mode UI ([`api/`](file:///d:/Projects/lakehouse_docker/api)).
+- Built with **FastAPI** ([`api/`](api/)) with unauthenticated `GET /health` and optional `X-API-Key` protection on data/chat endpoints.
 - Powered by **Xiaomi MiMo LLM** (`mimo-v2.5` via OpenAI-compatible API).
 - Translates natural language questions into valid Trino SQL targeting `lakehouse.gold.*` tables.
-- Validates queries, enforces `SELECT`-only execution, and formats executive business summaries with tabular data.
+- Validates queries (`EXPLAIN (TYPE VALIDATE)`), enforces `SELECT`-only execution, and returns structured query results + chart specs alongside markdown summaries.
 
 ### 6. Unified Data Portal & Interactive Lineage
 
-A modern single-page web portal running on port `3002` under the `apps` profile ([`portal/`](file:///d:/Projects/lakehouse_docker/portal)):
-- **Data Catalog**: Searchable table directory across Bronze, Silver, and Gold layers with metadata, descriptions, primary keys, and data quality pass/fail scores.
-- **Table Inspector**: Detailed column schema, data types, foreign key relationships, live row counts, sample data, the Iceberg location, and the table's **snapshot history** (operation, added / deleted / total records), read from Polaris with PyIceberg by the catalog API (`/tables/{layer}/{table}/snapshots`, `/history`, `/properties`).
-- **Interactive DAG Lineage**: Visual React Flow graph mapping data progression from PostgreSQL sources → Debezium CDC → Bronze Iceberg → Silver Domain Entities → Gold Dimensions & Facts.
-- **Embedded LakeBot**: Conversational analytics interface with real-time Chart.js visualizer, syntax-highlighted SQL blocks, and one-click query execution.
+A modern single-page web portal running on port `3002` under the `apps` profile ([`portal/`](portal/)):
+- **Data Catalog**: Full backend search across table names, descriptions, column names, and column descriptions across Bronze, Silver, and Gold layers with Iceberg snapshot row counts, primary keys, and data quality scores.
+- **Table Inspector**: Detailed column schema, data types, foreign key relationships, sample data, Iceberg location, and **snapshot history** (operation, added / deleted / total records) with one-click time-travel (`FOR VERSION AS OF`) links into the SQL Editor.
+- **Interactive DAG Lineage**: Visual React Flow graph mapping data progression from PostgreSQL sources (Olist & Clickstream) → Bronze Iceberg (including lookup joins) → Silver Domain Entities → Gold Dimensions & Facts.
+- **SQL Editor & Embedded LakeBot**: Interactive Trino SQL editor with persisted query history, configurable row limits (`50`–`1000`), result pagination, and CSV export, plus LakeBot with safe `marked` markdown rendering and Chart.js visualizations. Nginx forwards `API_KEY` as `X-API-Key` server-side when enabled.
 
 ---
 
@@ -457,12 +457,14 @@ Host Filesystem                      Container Path                  Reload Mech
 ─────────────────────────────────────────────────────────────────────────────────────────────
 ./spark/app                 ──►     /opt/spark/app                  Next spark-submit task
 ./airflow/dags              ──►     /opt/airflow/dags               Airflow scheduler auto-refresh
+./dbt                       ──►     /opt/airflow/dbt                Next dbt_build task
 ./api                       ──►     /app                            uvicorn --reload (instant)
+./catalog-api               ──►     /app                            uvicorn --reload (instant)
 ./grafana/dashboards        ──►     /var/lib/grafana/dashboards     Grafana auto-reloads in ~30s
 ```
 
 > [!NOTE]
-> Modifying Spark transformations, Airflow DAG definitions, or FastAPI endpoints **never requires rebuilding container images**. Simply edit and run!
+> Modifying Spark transformations, dbt models, Airflow DAGs, or FastAPI/Catalog API endpoints **never requires rebuilding container images**. Only Dockerfile, `requirements.txt`, or `portal/` frontend changes require `docker compose build <svc>`.
 
 ### Common Docker Compose Commands
 
@@ -489,17 +491,17 @@ docker compose down -v
 Follow this 5-step checklist to introduce a new table:
 
 1. **Create the Job / Model**:
-   - For Silver: Write [`spark/app/jobs/silver/<domain>/<table_name>.py`](file:///d:/Projects/lakehouse_docker/spark/app/jobs/silver/). Use `upsert_with_metrics(..., SILVER_KEYS[table])`.
+   - For Silver: Write [`spark/app/jobs/silver/<domain>/<table_name>.py`](spark/app/jobs/silver/). Use `upsert_with_metrics(..., SILVER_KEYS[table])`.
    - For Gold: Write the dbt model [`dbt/models/<dimensions|facts>/<table_name>.sql`](dbt/models/) starting with `{{ config(properties=gold_properties()) }}`, and declare its tests in `_dimensions.yml` / `_facts.yml`. No Airflow change needed: `dbt_build` picks it up.
 2. **Register in Table Registry**:
    - Add the table name to [`spark/app/common/tables.py`](spark/app/common/tables.py); its identifier becomes `lakehouse.<layer>.<table>`, which jobs resolve with `table_id(layer, table)`.
    - If Silver, add its primary business key to `SILVER_KEYS`.
 3. **Define Data Quality Rules**:
-   - Add assertion rules into `get_silver_checks()` or `get_gold_checks()` in [`spark/app/common/quality.py`](file:///d:/Projects/lakehouse_docker/spark/app/common/quality.py).
+   - Add assertion rules into `get_silver_checks()` or `get_gold_checks()` in [`spark/app/common/quality.py`](spark/app/common/quality.py).
 4. **Wire Airflow Task** (Silver only):
-   - Add the task entry point to [`airflow/dags/spark_submit_defaults.py`](file:///d:/Projects/lakehouse_docker/airflow/dags/spark_submit_defaults.py) and incorporate it into the appropriate stage of [`airflow/dags/lakehouse_etl_pipeline.py`](file:///d:/Projects/lakehouse_docker/airflow/dags/lakehouse_etl_pipeline.py).
+   - Add the task entry point to [`airflow/dags/spark_submit_defaults.py`](airflow/dags/spark_submit_defaults.py) and incorporate it into the appropriate stage of [`airflow/dags/lakehouse_etl_pipeline.py`](airflow/dags/lakehouse_etl_pipeline.py).
 5. **Add E2E Bronze Fixture**:
-   - Add sample Debezium CDC records in [`tests/bronze_fixtures.py`](file:///d:/Projects/lakehouse_docker/tests/bronze_fixtures.py) so automated tests validate the pipeline.
+   - Add sample Debezium CDC records in [`tests/bronze_fixtures.py`](tests/bronze_fixtures.py) so automated tests validate the pipeline.
 
 ### Static Layout & Quality Gate Checks
 
@@ -507,7 +509,7 @@ Validate repository structure, DAG imports, and Spark layout without starting co
 
 ```powershell
 # Run Ruff linting
-ruff check api/ airflow/dags/ spark/app/ scripts/ catalog-api/
+ruff check api/ airflow/dags/ spark/app/ scripts/ catalog-api/ tests/
 
 # Verify Spark imports, DAG paths, and table registries
 python scripts/check_spark_layout.py
@@ -515,8 +517,8 @@ python scripts/check_spark_layout.py
 # Verify Airflow DAG parsing (checks syntax & missing files)
 python scripts/check_dags.py
 
-# Byte-compile Spark Python files
-Get-ChildItem -Path spark/app -Filter *.py -Recurse | ForEach-Object { python -m py_compile $_.FullName }
+# Byte-compile Spark & Catalog API Python files
+Get-ChildItem -Path spark/app, catalog-api -Filter *.py -Recurse | ForEach-Object { python -m py_compile $_.FullName }
 ```
 
 ### Automated Testing Suite
@@ -535,7 +537,9 @@ python -m pytest tests -v
 - **`test_transforms.py`**: Tests CDC deduplication, timestamp coercion, and the metrics writer.
 - **`test_upsert.py`**: Validates the Iceberg MERGE logic, schema fallback, changelog (`read_changes`) and time travel.
 - **`test_quality.py`**: Tests DQ assertions, failure thresholds, and metric logging.
-- **`test_dags.py`**: Ensures Airflow DAG DAG-integrity and operator parameters.
+- **`test_api.py`** & **`test_catalog_api.py`**: Tests FastAPI SQL/chatbot endpoints, dynamic filter wrapping, `X-API-Key` auth, lineage graph building, and Iceberg metadata row counts.
+- **`test_alerting.py`**: Tests Airflow failure webhook formatting and delivery.
+- **`test_dags.py`**: Ensures Airflow DAG integrity and operator parameters.
 - **`test_monitoring_assets.py`**: Validates Grafana dashboards, alert provisioning, and Trino metrics.
 - **`test_pipeline_e2e.py`**: Runs an end-to-end integration test (Bronze fixtures $\rightarrow$ Silver MERGE $\rightarrow$ `dbt build` of the Gold star schema $\rightarrow$ DQ Gates) on a local Spark session against throwaway **Polaris + SeaweedFS (S3)** containers, with dbt on a throwaway Trino attached to the same catalog (needs Docker; without Docker, the Spark tests use a local file-based Iceberg catalog and the gold tests skip). Spark fetches the Iceberg jars from Maven Central on first run.
 
@@ -543,12 +547,12 @@ python -m pytest tests -v
 
 ## 🔄 CI/CD & Container Image Publishing
 
-The project uses GitHub Actions workflows configured in [`.github/workflows/`](file:///d:/Projects/lakehouse_docker/.github/workflows/):
+The project uses GitHub Actions workflows configured in [`.github/workflows/`](.github/workflows/):
 
 | Workflow | Trigger | Description |
 |---|---|---|
-| **CI (`ci.yml`)** | Pull Requests, push to `dev`, manual dispatch | Runs `ruff`, `py_compile`, `check_spark_layout.py`, Airflow DAG validation, `docker compose config -q`, and builds container images with GitHub Actions caching. |
-| **CD (`cd.yml`)** | Push to `master`, git tags (`v*`), manual dispatch | Executes CI validation, then builds and publishes multi-architecture images to GitHub Container Registry (**GHCR**): `ghcr.io/<owner>/lakehouse-{spark,airflow,fastapi}`. |
+| **CI (`ci.yml`)** | Pull Requests, push to `dev`, manual dispatch | Runs `ruff`, `py_compile`, `check_spark_layout.py`, Airflow DAG validation, `docker compose config -q`, and builds all custom container images with GitHub Actions caching. |
+| **CD (`cd.yml`)** | Push to `master`, git tags (`v*`), manual dispatch | Executes CI validation, then builds and publishes images to GitHub Container Registry (**GHCR**): `ghcr.io/<owner>/lakehouse-{spark,airflow,fastapi,catalog-api,portal}`. |
 
 ### Running with Published GHCR Images
 
@@ -559,6 +563,8 @@ To deploy on a remote server using pre-built images without building locally:
 SPARK_IMAGE=ghcr.io/<owner>/lakehouse-spark:latest
 AIRFLOW_IMAGE=ghcr.io/<owner>/lakehouse-airflow:latest
 FASTAPI_IMAGE=ghcr.io/<owner>/lakehouse-fastapi:latest
+CATALOG_API_IMAGE=ghcr.io/<owner>/lakehouse-catalog-api:latest
+PORTAL_IMAGE=ghcr.io/<owner>/lakehouse-portal:latest
 
 # Pull and start without local build
 docker compose pull
@@ -574,18 +580,28 @@ lakehouse_docker/
 ├── .github/
 │   └── workflows/             # GitHub Actions CI/CD workflows (ci.yml, cd.yml)
 ├── airflow/
-│   ├── Dockerfile             # Custom Airflow image with Spark binaries & providers
+│   ├── Dockerfile             # Custom Airflow image with Spark binaries & dbt venv
 │   └── dags/                  # Airflow DAGs (medallion stages, monitoring, alerts)
 ├── api/
 │   ├── Dockerfile             # FastAPI container image
-│   ├── app.py                 # FastAPI application with MiMo AI Chatbot
-│   └── core/                  # Trino client & Chatbot LLM orchestrator
-├── connectors/                # Debezium PostgreSQL connector definitions (.json)
-├── examples/                  # Host-side Iceberg clients: DuckDB + PyIceberg against Polaris
+│   ├── app.py                 # FastAPI SQL API, /health, & MiMo AI Chatbot
+│   ├── core/                  # Trino client, dynamic SQL filters, schema context & Chatbot
+│   └── sql/                   # Pre-built analytical SQL templates
+├── catalog-api/
+│   ├── Dockerfile             # Catalog API container image (PyIceberg + Trino)
+│   ├── app.py                 # Metadata, search, lineage, snapshots & properties API
+│   └── core/                  # Iceberg REST client, metadata store, lineage graph
+├── connectors/                # Templated Debezium PostgreSQL connectors + register-connectors.sh
 ├── dbt/                       # Gold layer: dbt-trino project (models, tests, macros), bound to /opt/airflow/dbt
+├── examples/                  # Host-side Iceberg clients: DuckDB + PyIceberg against Polaris
 ├── grafana/
 │   ├── dashboards/            # Pre-provisioned Grafana dashboards (.json)
 │   └── provisioning/          # Datasource, dashboard & alert rule provisioning
+├── polaris/                   # init.sh: Polaris catalog, grants and namespaces (polaris-init + tests)
+├── portal/
+│   ├── Dockerfile             # Multi-stage Vite build + nginx reverse proxy (API_KEY injection)
+│   ├── nginx.conf             # Nginx template proxying /api/catalog and /api/chat
+│   └── src/                   # React SPA: Catalog, Table Inspector, Lineage, SQL Editor, LakeBot
 ├── postgres/
 │   ├── init-databases.sh      # Initializes orders, airflow, metabase, polaris databases
 │   └── sql/                   # Schema + import SQL, mounted at postgres:/sql (used by seed-data.ps1)
@@ -597,13 +613,12 @@ lakehouse_docker/
 ├── spark/
 │   ├── Dockerfile             # Spark 4.0.4 + Iceberg 1.11.0 (Spark runtime + AWS bundle) image
 │   └── app/                   # Bound to /opt/spark/app (Live code)
-│       ├── common/            # Shared library: config, tables, transforms, writers, DQ
+│       ├── common/            # Shared library: config, tables, transforms, writers, metrics, DQ
 │       └── jobs/              # Individual Spark entrypoints (bronze, silver, ops: DQ + Iceberg maintenance)
 ├── tests/                     # Unit, integration, and E2E PySpark tests
-├── polaris/                   # init.sh: Polaris catalog, grants and namespaces (polaris-init + tests)
 ├── trino/                     # Trino configuration and the Iceberg catalog (lakehouse.properties → Polaris)
 ├── .env.example               # Environment variable template with default settings
-├── docker-compose.yml         # Primary orchestration manifest (12 services)
+├── docker-compose.yml         # Primary orchestration manifest (core + apps profile)
 └── README.md                  # System documentation
 ```
 

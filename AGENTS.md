@@ -13,17 +13,17 @@ Docker Compose lakehouse: Postgres CDC (Debezium/Kafka) and Olist/clickstream da
 
 ## Working conventions
 
-- **Code is bind-mounted** (`spark/app`, `airflow/dags`, `dbt/`, `api/`, `catalog-api/`): edits apply without rebuild. Only Dockerfile / `requirements.txt` changes need `docker compose build <svc>`.
-- Secrets live in `.env` (gitignored); `.env.example` must keep placeholders (`MIMO_API_KEY=YOUR_MIMO_API_KEY`).
-- Ops scripts are in root `scripts/`: `seed-data.ps1`, `register-connectors.ps1`. Postgres seed SQL: `postgres/sql/`.
+- **Code is bind-mounted** (`spark/app`, `airflow/dags`, `dbt/`, `api/`, `catalog-api/`): edits apply without rebuild. Only Dockerfile / `requirements.txt` / `portal/` changes need `docker compose build <svc>` (or `docker compose --profile apps build portal`).
+- Secrets live in `.env` (gitignored); `.env.example` must keep placeholders (`MIMO_API_KEY=YOUR_MIMO_API_KEY`). Debezium `connectors/*.json` template `${POSTGRES_USER/PASSWORD/DB}` via `register-connectors.sh`.
+- Ops scripts are in root `scripts/`: `seed-data.ps1` (reads `POSTGRES_USER/DB` from `.env`), `register-connectors.ps1`. Postgres seed SQL: `postgres/sql/`.
 
 ## Spark (`spark/app`, on `PYTHONPATH`)
 
 - `common/` shared package: `config` (session/env; `iceberg_catalog_conf()` = Polaris REST, or a file-based catalog when `ICEBERG_CATALOG_TYPE=hadoop`), `tables` (single table registry, layer → table → identifier `lakehouse.<layer>.<table>`, `table_id()`), `transforms`, `writers`, `catalog` (`create_or_replace`, `append_rows`, `trino_execute`), `metrics`, `quality` (DQ rules).
 - Import shared code as `from common.x import y`. Tables are always addressed by identifier (`spark.table(...)`, `writeTo(...)`), never by path.
-- `jobs/bronze/`, `jobs/silver/{olist,clickstream}/`: one spark-submit entry point per table, file name = table name.
+- `jobs/bronze/`, `jobs/silver/{olist,clickstream}/`: one spark-submit entry point per table, file name = table name. `kafka_to_bronze.py` records overwrite metrics to `lakehouse.monitoring.pipeline_metrics` on success/failure.
 - `jobs/ops/`: `data_quality.py --layer …`; `maintain_tables.py` (Iceberg `expire_snapshots` / `remove_orphan_files` / `rewrite_manifests` on every table; task `maintain_iceberg_tables`); `show_customers.py` is ad-hoc, not run by Airflow.
-- `lakehouse.monitoring.pipeline_metrics` + `data_quality_log` feed the Grafana *Pipeline Monitoring* dashboard/alerts.
+- `lakehouse.monitoring.pipeline_metrics` (bronze + silver + gold) + `data_quality_log` feed the Grafana *Pipeline Monitoring* dashboard/alerts.
 - Silver jobs write with `upsert_with_metrics(..., table_id("silver", t), SILVER_KEYS[t])`: a SQL MERGE whose insert/update/delete counts are computed just before it; one snapshot per run, with row changes via `read_changes` (Iceberg changelog view).
 - No Python UDFs today, so executors never import project code; if you add one, ship `common/` with `--py-files`.
 
@@ -40,25 +40,29 @@ dbt-trino, pins in `dbt/requirements.txt`, installed in a separate venv `/opt/db
 
 **New gold table**: add the model (+ tests in the yml); add it to `common/tables.py` and the rules in `get_gold_checks()` (`scripts/check_spark_layout.py` compares models vs registry).
 
-## Chatbot (`api/core/chatbot.py`, `--profile apps`)
+## Apps (`api/`, `catalog-api/`, `portal/`, `--profile apps`)
 
-- The schema in the system prompt is built at runtime by `core/schema_context.py` (Trino `DESCRIBE` + descriptions/FKs from `dbt/models/*.yml`, mounted read-only at `/dbt/models`; cached 10 min), so a new gold model needs no prompt edit.
-- `run_select_query` validates with `EXPLAIN (TYPE VALIDATE)` and returns Trino's error plus the real columns so the model can self-correct (3 failures per request, then it stops).
-- `/chat` returns `queries` (sql, rows, chart hint from `core/charts.py`) next to the text; the UI renders SQL/chart/table from them.
+- **Chatbot & SQL API (`api/`)**: unauthenticated `GET /health`; all other routes enforce `X-API-Key` when `API_KEY` is set. Dynamic SQL templates (`/api/v1/{name}`) wrap `base_sql` as a subquery before applying filters.
+  - The chatbot schema prompt is built at runtime by `core/schema_context.py` (Trino `DESCRIBE` + descriptions/FKs from `dbt/models/*.yml`, mounted read-only at `/dbt/models`; cached 10 min), so a new gold model needs no prompt edit.
+  - `run_select_query` validates with `EXPLAIN (TYPE VALIDATE)` and returns Trino's error plus the real columns so the model can self-correct (3 failures per request, then it stops).
+  - `/chat` returns `queries` (sql, rows, chart hint from `core/charts.py`) next to the text; the UI renders SQL/chart/table from them.
+- **Catalog API (`catalog-api/`)**: PyIceberg + Trino metadata service (`GET /health` open, rest protected by `API_KEY`). Reads `total-records` from Iceberg snapshot summaries for bronze/silver/gold row counts; builds lineage from `_BRONZE_TOPICS`, `_BRONZE_TO_SILVER_LOOKUPS`, and dbt `ref()`/`source()`.
+- **Portal (`portal/`)**: React/Vite SPA served by nginx. Nginx injects `X-API-Key` from `API_KEY` via template (`NGINX_ENVSUBST_FILTER="^API_KEY$"`) so the key never reaches browser JS. Includes backend column search, SQL Editor (persistent history, limit selector, pagination, CSV export), Iceberg snapshot time-travel links (`FOR VERSION AS OF`), and LakeBot (`marked` safe markdown + Chart.js).
 
 ## Verify
 
 ```bash
-docker compose config -q
-ruff check api/ airflow/dags/ spark/app/ scripts/ catalog-api/
+docker compose --env-file .env.example config -q
+docker compose --env-file .env.example --profile apps config -q
+ruff check api/ airflow/dags/ spark/app/ scripts/ catalog-api/ tests/
 python scripts/check_spark_layout.py   # imports, DAG job paths, table registry vs DQ rules
-find spark/app -name '*.py' -exec python -m py_compile {} +
+find spark/app catalog-api -name '*.py' -exec python -m py_compile {} +
 pip install -r tests/requirements.txt && python -m pytest tests   # needs JDK 17+ (Spark) and Docker (dbt gold); those tests skip otherwise
 ```
 
 ## Tests (`tests/`)
 
-- Registry/layout (no Spark), `common/` units, DQ rules, DAG structure (skipped without Airflow).
+- Registry/layout (no Spark), `common/` units, DQ rules, alerting, `api/` (`test_api.py`), `catalog-api/` (`test_catalog_api.py`), monitoring assets, DAG structure (skipped without Airflow).
 - End-to-end (`test_pipeline_e2e.py`): tiny Debezium bronze fixtures in `bronze_fixtures.py` → every silver job → `dbt build` of gold → DQ gates. Runs on a local Spark session (real `create_spark_session`) against throwaway Polaris + SeaweedFS containers, with Trino added on demand for dbt (`iceberg_lake.py`, runs `polaris/init.sh`). Spark and Trino share the catalog, nothing is copied.
 - Without Docker, Spark tests use a file-based Iceberg catalog in a temp dir (`ICEBERG_CATALOG_TYPE=hadoop`) and gold tests skip. In a container, set `LAKE_HOST=host.docker.internal`.
 - New table → add a fixture to `bronze_fixtures.py` (the e2e test fails if a bronze table has none).

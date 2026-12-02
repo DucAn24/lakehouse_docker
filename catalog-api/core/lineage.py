@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
-from core.metadata import _parse_bronze_topics, _parse_table_registry
+from core.metadata import _parse_bronze_topics, _parse_silver_sources, _parse_table_registry
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ class LineageGraph:
     def _build(self) -> None:
         registry = _parse_table_registry()
         bronze_topics = _parse_bronze_topics()
+        silver_sources = _parse_silver_sources()
         dbt_parents = _parse_dbt_models()
 
         nodes: Dict[str, Dict[str, Any]] = {}
@@ -126,22 +127,29 @@ class LineageGraph:
             if len(parts) >= 2 and parts[0] in sources_seen:
                 add_edge(f"source/{parts[0]}", node_id)
 
-        # 3. Silver nodes + bronze→silver edges
+        # 3. Silver nodes + bronze→silver edges (from YAML metadata when available)
         for table_name in registry.get("silver", {}):
             node_id = f"silver/{table_name}"
             add_node(node_id, table_name, "silver", table_name)
-            # Same-name bronze table feeds the silver table
-            bronze_id = f"bronze/{table_name}"
-            if bronze_id in nodes:
-                add_edge(bronze_id, node_id)
+            sources = silver_sources.get(table_name)
+            if sources:
+                for bronze_table in sources:
+                    bronze_id = f"bronze/{bronze_table}"
+                    if bronze_id in nodes:
+                        add_edge(bronze_id, node_id)
+            else:
+                bronze_id = f"bronze/{table_name}"
+                if bronze_id in nodes:
+                    add_edge(bronze_id, node_id)
 
-        for bronze_table, silver_targets in _BRONZE_TO_SILVER_LOOKUPS.items():
-            bronze_id = f"bronze/{bronze_table}"
-            if bronze_id in nodes:
-                for silver_table in silver_targets:
-                    silver_id = f"silver/{silver_table}"
-                    if silver_id in nodes:
-                        add_edge(bronze_id, silver_id)
+        if not silver_sources:
+            for bronze_table, silver_targets in _BRONZE_TO_SILVER_LOOKUPS.items():
+                bronze_id = f"bronze/{bronze_table}"
+                if bronze_id in nodes:
+                    for silver_table in silver_targets:
+                        silver_id = f"silver/{silver_table}"
+                        if silver_id in nodes:
+                            add_edge(bronze_id, silver_id)
 
         # 4. Gold nodes first (so gold→gold ref()s resolve regardless of dict order)
         for table_name in registry.get("gold", {}):

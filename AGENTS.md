@@ -19,15 +19,25 @@ Docker Compose lakehouse: Postgres CDC (Debezium/Kafka) and Olist/clickstream da
 
 ## Spark (`spark/app`, on `PYTHONPATH`)
 
-- `common/` shared package: `config` (session/env; `iceberg_catalog_conf()` = Polaris REST, or a file-based catalog when `ICEBERG_CATALOG_TYPE=hadoop`), `tables` (single table registry, layer → table → identifier `lakehouse.<layer>.<table>`, `table_id()`), `transforms`, `writers`, `catalog` (`create_or_replace`, `append_rows`, `trino_execute`), `metrics`, `quality` (DQ rules).
+- **Metadata-driven Bronze & Silver (`spark/app/metadata/`)**: one YAML file per table under `metadata/bronze/<table>.yml` and `metadata/silver/<table>.yml`, plus shared value maps under `metadata/reference/<name>.yml`. These files are the single source of truth for:
+  - the table registry (`common/tables.py`: `BRONZE_TOPICS`, `SILVER_KEYS`, `TABLES`)
+  - Debezium Kafka payload schemas (`jobs/bronze/kafka_to_bronze.py`)
+  - silver transformations (`common/engine.py`, executed via `jobs/silver/run_silver.py --table <table>`)
+  - bronze/silver DQ rules (`common/quality.py`)
+  - dynamically generated Airflow silver tasks (`airflow/dags/silver_tasks.py`)
+  - catalog-api registry and bronze→silver lineage (`catalog-api/core/{metadata,lineage}.py`)
+- **Standard technical metadata columns**:
+  - Bronze (`BRONZE_METADATA_COLUMNS`): `_source_topic`, `_kafka_partition`, `_kafka_offset`, `_kafka_timestamp`, `_ingested_at`, `_batch_id`.
+  - Silver (`SILVER_METADATA_COLUMNS`): `processed_at`, `_source_table`, `_cdc_op`, `_cdc_ts_ms`, `_record_hash`, `_batch_id` (excluded from MERGE change detection in `common/writers.py` so no-op reruns preserve original timestamps/batches).
+- `common/` shared package: `metadata` (YAML loader + validator, pure Python/PyYAML), `engine` (generic Bronze parser + Silver runner), `enrichments` (Python hooks for `custom_transform:`, e.g. `add_geolocation`), `config`, `tables`, `transforms` (`TRANSFORMS` + `extract_cdc_latest`), `writers`, `catalog`, `metrics`, `quality`.
 - Import shared code as `from common.x import y`. Tables are always addressed by identifier (`spark.table(...)`, `writeTo(...)`), never by path.
-- `jobs/bronze/`, `jobs/silver/{olist,clickstream}/`: one spark-submit entry point per table, file name = table name. `kafka_to_bronze.py` records overwrite metrics to `lakehouse.monitoring.pipeline_metrics` on success/failure.
+- `jobs/bronze/kafka_to_bronze.py` reads all enabled bronze YAMLs and records overwrite metrics to `lakehouse.monitoring.pipeline_metrics`.
+- `jobs/silver/run_silver.py` runs one (`--table <name>`) or all enabled silver YAMLs using `upsert_with_metrics` (SQL MERGE with insert/update/delete counts and Iceberg changelog view via `read_changes`).
 - `jobs/ops/`: `data_quality.py --layer …`; `maintain_tables.py` (Iceberg `expire_snapshots` / `remove_orphan_files` / `rewrite_manifests` on every table; task `maintain_iceberg_tables`); `show_customers.py` is ad-hoc, not run by Airflow.
 - `lakehouse.monitoring.pipeline_metrics` (bronze + silver + gold) + `data_quality_log` feed the Grafana *Pipeline Monitoring* dashboard/alerts.
-- Silver jobs write with `upsert_with_metrics(..., table_id("silver", t), SILVER_KEYS[t])`: a SQL MERGE whose insert/update/delete counts are computed just before it; one snapshot per run, with row changes via `read_changes` (Iceberg changelog view).
 - No Python UDFs today, so executors never import project code; if you add one, ship `common/` with `--py-files`.
 
-**New silver table**: add the job; add it to `common/tables.py` and its key to `SILVER_KEYS`; add rules in `common/quality.py`; add the task in the DAG (paths via `SILVER_JOBS` in `spark_submit_defaults.py`); add a fixture to `tests/bronze_fixtures.py`.
+**New bronze/silver table**: add `spark/app/metadata/bronze/<table>.yml` and/or `spark/app/metadata/silver/<table>.yml` (with keys, columns, filters, optional `lookup:`/`custom_transform:`, derived columns, and `quality.rules`); add a bronze fixture to `tests/bronze_fixtures.py`. Registry, DQ, Airflow tasks, and catalog-api lineage update automatically.
 
 ## Gold (dbt on Trino, `dbt/`)
 

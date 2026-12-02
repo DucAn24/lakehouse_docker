@@ -91,7 +91,7 @@ def common_kwargs(app_name: str, application: str, **extra) -> dict:
     Usage:
         SparkSubmitOperator(
             task_id="...",
-            **common_kwargs("MyApp", f"{SILVER_JOBS}/olist/olist_orders.py"),
+            **common_kwargs("MyApp", f"{SILVER_JOBS}/run_silver.py", application_args=["--table", "olist_orders"]),
         )
     """
     return {

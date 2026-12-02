@@ -43,6 +43,7 @@ with DAG(
         **common_kwargs(
             "LakehouseKafkaToBronze",
             f"{BRONZE_JOBS}/kafka_to_bronze.py",
+            application_args=["--batch-id", "{{ run_id }}"],
         ),
     )
 

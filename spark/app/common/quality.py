@@ -10,188 +10,56 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from pyspark.sql import SparkSession, Row
-from pyspark.sql.functions import coalesce, col, lit
+from pyspark.sql.functions import coalesce, col, expr, lit
 
 from common.catalog import append_rows
 from common.config import get_logger
+from common.metadata import bronze_tables, silver_tables
 from common.tables import QUALITY_LOG_TABLE, table_id
 
 logger = get_logger("data_quality")
 
 
 # ---------------------------------------------------------------------------
-# Quality check definitions
+# Quality check definitions (Bronze & Silver driven by metadata/*.yml)
 # ---------------------------------------------------------------------------
 # Business keys of each bronze table (key columns inside the Debezium `after` struct).
-BRONZE_KEYS: dict[str, list[str]] = {
-    "olist_orders": ["order_id"],
-    "olist_customers": ["customer_id"],
-    "olist_geolocation": [],
-    "olist_order_items": ["order_id", "order_item_id"],
-    "olist_order_payments": ["order_id", "payment_sequential"],
-    "olist_order_reviews": ["review_id", "order_id"],
-    "olist_products": ["product_id"],
-    "olist_sellers": ["seller_id"],
-    "product_category_translation": ["product_category_name"],
-    "click_customers": ["customer_id"],
-    "click_products": ["product_id"],
-    "click_sessions": ["session_id"],
-    "click_orders": ["order_id"],
-    "click_order_items": ["order_id", "product_id"],
-    "click_events": ["event_id"],
-    "click_reviews": ["review_id"],
-}
+BRONZE_KEYS: dict[str, list[str]] = {name: list(spec.keys) for name, spec in bronze_tables().items()}
 
 
 def get_bronze_checks() -> dict[str, dict]:
     """Bronze holds raw CDC events, so several rows per key are expected (insert + updates).
 
-    Checks cover the envelope (op / ts_ms / after) and that every non-delete event
-    carries its business key.
+    Checks cover the envelope (op / ts_ms / after), that every non-delete event carries its
+    business key, plus any custom SQL rules declared in metadata/bronze/<table>.yml.
     """
     checks = {}
-    for table, keys in BRONZE_KEYS.items():
+    for table, spec in bronze_tables().items():
+        rules = {
+            "Valid CDC op": col("op").isin(["c", "r", "u"]),
+            "Has ts_ms": col("ts_ms") > 0,
+            "Has after image": col("after").isNotNull(),
+            **{rule_name: expr(sql) for rule_name, sql in spec.quality_rules.items()},
+        }
         checks[table] = {
             "table": table_id("bronze", table),
-            "primary_keys": [f"after.{k}" for k in keys],
+            "primary_keys": [f"after.{k}" for k in spec.keys],
             "row_filter": col("op") != "d",
             "check_duplicates": False,
-            "rules": {
-                "Valid CDC op": col("op").isin(["c", "r", "u"]),
-                "Has ts_ms": col("ts_ms") > 0,
-                "Has after image": col("after").isNotNull(),
-            },
+            "rules": rules,
         }
     return checks
 
 
 def get_silver_checks() -> dict[str, dict]:
+    """Silver quality checks generated from metadata/silver/*.yml (primary keys + SQL rules)."""
     return {
-        "olist_customers": {
-            "table": table_id("silver", "olist_customers"),
-            "primary_keys": ["customer_id"],
-            "rules": {
-                "Valid State Code": col("customer_state").rlike("^[A-Z]{2}$"),
-                "Valid Zip Code": col("customer_zip_code_prefix").rlike("^[0-9]{5}$"),
-                "Valid Latitude": (col("customer_latitude").isNull()) | col("customer_latitude").between(-90, 90),
-                "Valid Longitude": (col("customer_longitude").isNull()) | col("customer_longitude").between(-180, 180),
-            },
-        },
-        "olist_sellers": {
-            "table": table_id("silver", "olist_sellers"),
-            "primary_keys": ["seller_id"],
-            "rules": {
-                "Valid State Code": col("seller_state").rlike("^[A-Z]{2}$"),
-                "Valid Latitude": (col("seller_latitude").isNull()) | col("seller_latitude").between(-90, 90),
-                "Valid Longitude": (col("seller_longitude").isNull()) | col("seller_longitude").between(-180, 180),
-            },
-        },
-        "olist_products": {
-            "table": table_id("silver", "olist_products"),
-            "primary_keys": ["product_id"],
-            "rules": {
-                "Positive Weight": (col("product_weight_g").isNull()) | (col("product_weight_g") > 0),
-                "Positive Volume": (col("product_volume_cm3").isNull()) | (col("product_volume_cm3") > 0),
-            },
-        },
-        "olist_orders": {
-            "table": table_id("silver", "olist_orders"),
-            "primary_keys": ["order_id"],
-            "rules": {
-                "Valid Status": col("order_status").isin(
-                    ["DELIVERED", "SHIPPED", "CANCELED", "UNAVAILABLE", "INVOICED", "PROCESSING", "CREATED", "APPROVED"]
-                ),
-                "Purchase Before Delivery": (
-                    col("order_delivered_customer_date").isNull()
-                    | (col("order_purchase_timestamp") <= col("order_delivered_customer_date"))
-                ),
-            },
-        },
-        "olist_order_items": {
-            "table": table_id("silver", "olist_order_items"),
-            "primary_keys": ["order_id", "order_item_id"],
-            "rules": {
-                "Positive Price": col("price") >= 0,
-                "Positive Freight": col("freight_value") >= 0,
-                "Valid Total": col("total_item_value") >= 0,
-            },
-        },
-        "olist_order_payments": {
-            "table": table_id("silver", "olist_order_payments"),
-            "primary_keys": ["order_id", "payment_sequential"],
-            "rules": {
-                "Valid Payment Type": col("payment_type").isin(["CREDIT_CARD", "BOLETO", "VOUCHER", "DEBIT_CARD"]),
-                "Positive Amount": col("payment_value") > 0,
-                "Valid Installments": col("payment_installments") >= 1,
-            },
-        },
-        "olist_order_reviews": {
-            "table": table_id("silver", "olist_order_reviews"),
-            "primary_keys": ["review_id", "order_id"],
-            "rules": {
-                "Valid Score": col("review_score").between(1, 5),
-                "Valid Rating": col("review_rating").isin(["POSITIVE", "NEUTRAL", "NEGATIVE", "UNKNOWN"]),
-            },
-        },
-        # Clickstream
-        "click_customers": {
-            "table": table_id("silver", "click_customers"),
-            "primary_keys": ["customer_id"],
-            "rules": {
-                "Valid Email": col("email").contains("@"),
-                "Valid Age": (col("age").isNull()) | col("age").between(0, 120),
-            },
-        },
-        "click_products": {
-            "table": table_id("silver", "click_products"),
-            "primary_keys": ["product_id"],
-            "rules": {
-                "Non-negative Price": col("price_usd") >= 0,
-                "Non-negative Cost": col("cost_usd") >= 0,
-            },
-        },
-        "click_sessions": {
-            "table": table_id("silver", "click_sessions"),
-            "primary_keys": ["session_id"],
-            "rules": {
-                "Has Start Time": col("start_time").isNotNull(),
-                "Has Device": col("device").isNotNull(),
-                "Has Source": col("source").isNotNull(),
-            },
-        },
-        "click_orders": {
-            "table": table_id("silver", "click_orders"),
-            "primary_keys": ["order_id"],
-            "rules": {
-                "Has Order Time": col("order_time").isNotNull(),
-                "Non-negative Total": col("total_usd") >= 0,
-                "Non-negative Discount": col("discount_pct") >= 0,
-            },
-        },
-        "click_order_items": {
-            "table": table_id("silver", "click_order_items"),
-            "primary_keys": ["order_id", "product_id"],
-            "rules": {
-                "Positive Quantity": col("quantity") >= 1,
-                "Non-negative Unit Price": col("unit_price_usd") >= 0,
-            },
-        },
-        "click_events": {
-            "table": table_id("silver", "click_events"),
-            "primary_keys": ["event_id"],
-            "rules": {
-                "Has Event Type": col("event_type").isNotNull(),
-                "Has Timestamp": col("event_timestamp").isNotNull(),
-            },
-        },
-        "click_reviews": {
-            "table": table_id("silver", "click_reviews"),
-            "primary_keys": ["review_id"],
-            "rules": {
-                "Valid Rating": col("rating").between(1, 5),
-                "Valid Sentiment": col("sentiment").isin(["POSITIVE", "NEUTRAL", "NEGATIVE"]),
-            },
-        },
+        table: {
+            "table": table_id("silver", table),
+            "primary_keys": list(spec.keys),
+            "rules": {rule_name: expr(sql) for rule_name, sql in spec.quality_rules.items()},
+        }
+        for table, spec in silver_tables().items()
     }
 
 

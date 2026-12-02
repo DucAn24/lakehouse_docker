@@ -402,6 +402,7 @@ services:
       API_KEY: ${API_KEY:-}
       DBT_MODELS_DIR: /dbt/models
       TABLES_PY_PATH: /common/tables.py
+      METADATA_DIR: /metadata
       CORS_ORIGINS: ${CATALOG_CORS_ORIGINS:-http://localhost:3002,http://localhost:5173}
       WATCHFILES_FORCE_POLLING: "true"
     ports: ["127.0.0.1:8087:8000"]
@@ -409,6 +410,7 @@ services:
       - ./catalog-api:/app
       - ./dbt:/dbt:ro
       - ./spark/app/common:/common:ro
+      - ./spark/app/metadata:/metadata:ro
     depends_on:
       - trino
       - polaris

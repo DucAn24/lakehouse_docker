@@ -2,11 +2,12 @@ FROM apache/spark:4.0.4 AS spark-base
 
 FROM python:3.11-slim-bookworm
 
-# Install default-jre-headless, procps (needed for Spark), and curl
+# Install default-jre-headless, procps (needed for Spark), curl, and PyYAML (metadata configs)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends default-jre-headless procps curl && \
     apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* && \
+    pip install --no-cache-dir "pyyaml>=6"
 
 # Set environment variables
 ENV JAVA_HOME=/usr/lib/jvm/default-java

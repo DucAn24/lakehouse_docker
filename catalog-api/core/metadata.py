@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 DBT_MODELS_DIR = Path(os.getenv("DBT_MODELS_DIR", "/dbt/models"))
 TABLES_PY_PATH = Path(os.getenv("TABLES_PY_PATH", "/common/tables.py"))
+METADATA_DIR = Path(os.getenv("METADATA_DIR", "/metadata"))
 CACHE_TTL = int(os.getenv("METADATA_CACHE_TTL", "300"))
 ROW_COUNT_TTL = int(os.getenv("ROW_COUNT_CACHE_TTL", "3600"))
 TRINO_WORKERS = int(os.getenv("CATALOG_TRINO_WORKERS", "6"))
@@ -39,8 +40,34 @@ MONITORING_SCHEMA = f"{TRINO_CATALOG}.monitoring"
 _REF = re.compile(r"ref\(\s*['\"]([^'\"]+)['\"]\s*\)")
 
 # ---------------------------------------------------------------------------
-# Table registry parser (reads common/tables.py as data, not import)
+# Table registry parser (YAML metadata for bronze/silver + common/tables.py for gold)
 # ---------------------------------------------------------------------------
+
+
+def _resolve_metadata_dir() -> Path:
+    if METADATA_DIR.is_dir():
+        return METADATA_DIR
+    sibling = TABLES_PY_PATH.parent.parent / "metadata"
+    if sibling.is_dir():
+        return sibling
+    return METADATA_DIR
+
+
+def _load_yaml_layer(layer: str) -> Dict[str, Dict[str, Any]]:
+    """Load enabled YAML metadata files for a bronze or silver layer."""
+    layer_dir = _resolve_metadata_dir() / layer
+    if not layer_dir.is_dir():
+        return {}
+    specs: Dict[str, Dict[str, Any]] = {}
+    for path in sorted(layer_dir.glob("*.yml")):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as e:
+            logger.warning("Failed to parse metadata %s: %s", path, e)
+            continue
+        if isinstance(data, dict) and data.get("enabled", True) is not False:
+            specs[str(data.get("table", path.stem))] = data
+    return specs
 
 
 def _registry_literals() -> Dict[str, Any]:
@@ -69,25 +96,62 @@ def _registry_literals() -> Dict[str, Any]:
 
 
 def _parse_table_registry() -> Dict[str, Dict[str, str]]:
-    """Layer -> table -> Iceberg identifier from common/tables.py, without importing Spark."""
+    """Layer -> table -> Iceberg identifier from YAML metadata (bronze/silver) and common/tables.py (gold)."""
     values = _registry_literals()
     layers: Dict[str, Dict[str, str]] = {"bronze": {}, "silver": {}, "gold": {}}
-    for layer, key in (("bronze", "_BRONZE_TOPICS"), ("silver", "_SILVER_TABLES"), ("gold", "_GOLD_TABLES")):
-        for name in values.get(key, []):
-            layers[layer][name] = iceberg.identifier(layer, name)
+
+    bronze_yaml = _load_yaml_layer("bronze")
+    for name in bronze_yaml or values.get("_BRONZE_TOPICS", []):
+        layers["bronze"][name] = iceberg.identifier("bronze", name)
+
+    silver_yaml = _load_yaml_layer("silver")
+    for name in silver_yaml or values.get("_SILVER_TABLES", []):
+        layers["silver"][name] = iceberg.identifier("silver", name)
+
+    for name in values.get("_GOLD_TABLES", []):
+        layers["gold"][name] = iceberg.identifier("gold", name)
+
     if not any(layers.values()):
-        logger.warning("No tables found in %s: has common/tables.py been refactored?", TABLES_PY_PATH)
+        logger.warning("No tables found in %s or %s", _resolve_metadata_dir(), TABLES_PY_PATH)
     return layers
 
 
 def _parse_bronze_topics() -> Dict[str, str]:
-    """Bronze table -> Debezium topic (e.g. 'olist.public.olist_orders') from common/tables.py."""
+    """Bronze table -> Debezium topic (e.g. 'olist.public.olist_orders') from metadata/bronze/*.yml."""
+    bronze_yaml = _load_yaml_layer("bronze")
+    if bronze_yaml:
+        return {
+            name: str(spec["source"]["topic"])
+            for name, spec in bronze_yaml.items()
+            if isinstance(spec.get("source"), dict) and spec["source"].get("topic")
+        }
     return {k: str(v) for k, v in _registry_literals().get("_BRONZE_TOPICS", {}).items()}
 
 
 def _parse_silver_keys() -> Dict[str, List[str]]:
-    """SILVER_KEYS from common/tables.py."""
+    """Silver table -> business primary keys from metadata/silver/*.yml."""
+    silver_yaml = _load_yaml_layer("silver")
+    if silver_yaml:
+        return {name: list(spec.get("keys", [])) for name, spec in silver_yaml.items()}
     return {k: list(v) for k, v in _registry_literals().get("SILVER_KEYS", {}).items()}
+
+
+def _parse_silver_sources() -> Dict[str, List[str]]:
+    """Silver table -> list of upstream bronze tables (primary source + lookups/custom_transforms)."""
+    result: Dict[str, List[str]] = {}
+    for name, spec in _load_yaml_layer("silver").items():
+        sources: List[str] = []
+        if isinstance(spec.get("source"), str):
+            sources.append(spec["source"])
+        for step in spec.get("enrich") or []:
+            if not isinstance(step, dict):
+                continue
+            if "lookup" in step and isinstance(step["lookup"], dict) and isinstance(step["lookup"].get("source"), str):
+                sources.append(step["lookup"]["source"])
+            elif isinstance(step.get("sources"), list):
+                sources.extend(str(s) for s in step["sources"])
+        result[name] = list(dict.fromkeys(sources))
+    return result
 
 
 # ---------------------------------------------------------------------------
